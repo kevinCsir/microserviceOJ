@@ -1,0 +1,6 @@
+syntax = "proto3";
+message UserInfo {
+  uint32 version = 1;
+  string birthday = 2;
+  string signature = 3;
+}

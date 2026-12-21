@@ -1,0 +1,6 @@
+syntax = "proto3";
+message TaskInfo {
+  uint32 version = 1;
+  string description = 2;
+  bytes compressed_test_data = 3;
+}

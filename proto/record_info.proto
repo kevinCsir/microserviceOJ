@@ -1,0 +1,5 @@
+syntax = "proto3";
+message RecordInfo {
+  uint32 version = 1;
+  bytes compressed_test_results = 2;
+}

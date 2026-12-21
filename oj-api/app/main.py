@@ -1,0 +1,270 @@
+import json
+from pathlib import Path
+from urllib.parse import urlparse
+
+import pika
+from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .config import QUEUE_NAME, RABBITMQ_URL
+from .database import connection
+from .pb import decode_record_info, decode_task_info, encode_task_info
+from .security import create_token, current_user, hash_password, verify_password
+
+BASE_DIR = Path(__file__).parent
+app = FastAPI(title="Microservice OJ API")
+app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+
+
+class RegisterRequest(BaseModel):
+    user_name: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=6, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    user_name: str
+    password: str
+
+
+class TaskRequest(BaseModel):
+    task_name: str = Field(min_length=1, max_length=128)
+    description: str
+    tests: list[dict]
+
+
+class SubmissionRequest(BaseModel):
+    task_id: int
+    source_code: str = Field(min_length=1)
+
+
+def publish_submission(record_id: int) -> None:
+    parameters = pika.URLParameters(RABBITMQ_URL)
+    connection_object = pika.BlockingConnection(parameters)
+    try:
+        channel = connection_object.channel()
+        channel.queue_declare(queue=QUEUE_NAME, durable=True)
+        channel.confirm_delivery()
+        channel.basic_publish(
+            exchange="",
+            routing_key=QUEUE_NAME,
+            body=json.dumps({"record_id": record_id}).encode(),
+            properties=pika.BasicProperties(delivery_mode=2, content_type="application/json"),
+            mandatory=True,
+        )
+    finally:
+        connection_object.close()
+
+
+def require_admin(user_id: int = Depends(current_user)) -> int:
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("SELECT is_admin FROM users WHERE user_id = %s", (user_id,))
+            user = cursor.fetchone()
+        if not user or not user["is_admin"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="需要管理员权限")
+        return user_id
+    finally:
+        db.close()
+
+
+@app.get("/", include_in_schema=False)
+def home():
+    return FileResponse(BASE_DIR / "static" / "index.html")
+
+
+@app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
+def register(request: RegisterRequest):
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("SELECT user_id FROM users WHERE user_name = %s", (request.user_name,))
+            if cursor.fetchone():
+                raise HTTPException(status_code=409, detail="用户 ID 已存在")
+            cursor.execute(
+                "INSERT INTO users (user_name, password_hash) VALUES (%s, %s)",
+                (request.user_name, hash_password(request.password)),
+            )
+            user_id = cursor.lastrowid
+        db.commit()
+        return {"user_id": user_id, "user_name": request.user_name}
+    finally:
+        db.close()
+
+
+@app.post("/api/auth/login")
+def login(request: LoginRequest):
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("SELECT user_id, password_hash FROM users WHERE user_name = %s", (request.user_name,))
+            user = cursor.fetchone()
+        if not user or not verify_password(request.password, user["password_hash"]):
+            raise HTTPException(status_code=401, detail="用户 ID 或密码错误")
+        return {"access_token": create_token(user["user_id"]), "token_type": "bearer"}
+    finally:
+        db.close()
+
+
+@app.get("/api/tasks")
+def list_tasks(keyword: str | None = None):
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            if keyword:
+                cursor.execute("SELECT task_id, task_name, created_at FROM tasks WHERE task_name LIKE %s ORDER BY task_id", (f"%{keyword}%",))
+            else:
+                cursor.execute("SELECT task_id, task_name, created_at FROM tasks ORDER BY task_id")
+            return cursor.fetchall()
+    finally:
+        db.close()
+
+
+@app.get("/api/tasks/{task_id}")
+def get_task(task_id: int):
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("SELECT task_id, task_name, task_info FROM tasks WHERE task_id = %s", (task_id,))
+            task = cursor.fetchone()
+        if not task:
+            raise HTTPException(status_code=404, detail="题目不存在")
+        description, tests = decode_task_info(task["task_info"])
+        return {"task_id": task["task_id"], "task_name": task["task_name"], "description": description, "test_count": len(tests)}
+    finally:
+        db.close()
+
+
+@app.post("/api/admin/tasks", status_code=status.HTTP_201_CREATED)
+def create_task(request: TaskRequest, _: int = Depends(require_admin)):
+    if not request.tests:
+        raise HTTPException(status_code=400, detail="至少需要一个测试点")
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO tasks (task_name, task_info) VALUES (%s, %s)",
+                (request.task_name, encode_task_info(request.description, request.tests)),
+            )
+            task_id = cursor.lastrowid
+        db.commit()
+        return {"task_id": task_id, "task_name": request.task_name}
+    finally:
+        db.close()
+
+
+@app.delete("/api/admin/tasks/{task_id}")
+def delete_task(task_id: int, _: int = Depends(require_admin)):
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("SELECT COUNT(*) AS count FROM submissions WHERE task_id = %s", (task_id,))
+            if cursor.fetchone()["count"]:
+                raise HTTPException(status_code=409, detail="题目已经存在提交记录，不能删除")
+            cursor.execute("DELETE FROM tasks WHERE task_id = %s", (task_id,))
+            if cursor.rowcount == 0:
+                raise HTTPException(status_code=404, detail="题目不存在")
+        db.commit()
+        return {"deleted": True}
+    finally:
+        db.close()
+
+
+@app.post("/api/submissions", status_code=status.HTTP_201_CREATED)
+def create_submission(request: SubmissionRequest, user_id: int = Depends(current_user)):
+    db = connection()
+    record_id = None
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("SELECT task_id FROM tasks WHERE task_id = %s", (request.task_id,))
+            if not cursor.fetchone():
+                raise HTTPException(status_code=404, detail="题目不存在")
+            cursor.execute(
+                "INSERT INTO submissions (user_id, task_id, source_code, status) VALUES (%s, %s, %s, 'QUEUED')",
+                (user_id, request.task_id, request.source_code),
+            )
+            record_id = cursor.lastrowid
+        db.commit()
+    finally:
+        db.close()
+    try:
+        publish_submission(record_id)
+    except Exception as exc:
+        cleanup_db = connection()
+        try:
+            with cleanup_db.cursor() as cursor:
+                cursor.execute("DELETE FROM submissions WHERE record_id = %s AND status = 'QUEUED'", (record_id,))
+            cleanup_db.commit()
+        finally:
+            cleanup_db.close()
+        raise HTTPException(status_code=503, detail="判题队列暂时不可用") from exc
+    return {"record_id": record_id, "status": "QUEUED"}
+
+
+@app.get("/api/submissions/{record_id}")
+def get_submission(record_id: int, user_id: int = Depends(current_user)):
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("SELECT * FROM submissions WHERE record_id = %s", (record_id,))
+            record = cursor.fetchone()
+        if not record:
+            raise HTTPException(status_code=404, detail="提交记录不存在")
+        with db.cursor() as cursor:
+            cursor.execute("SELECT is_admin FROM users WHERE user_id = %s", (user_id,))
+            is_admin = bool(cursor.fetchone()["is_admin"])
+        if record["user_id"] != user_id and not is_admin:
+            raise HTTPException(status_code=404, detail="提交记录不存在")
+        result_info = decode_record_info(record["record_info"]) if record["record_info"] else []
+        record.pop("source_code", None)
+        record["record_info"] = result_info
+        return record
+    finally:
+        db.close()
+
+
+@app.get("/api/submissions")
+def list_submissions(
+    task_id: int | None = None,
+    user_id_filter: int | None = Query(default=None, alias="user_id"),
+    status_filter: str | None = Query(default=None, alias="status"),
+    result: str | None = None,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    user_id: int = Depends(current_user),
+):
+    conditions = ["user_id = %s"]
+    values: list = [user_id]
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("SELECT is_admin FROM users WHERE user_id = %s", (user_id,))
+            is_admin = bool(cursor.fetchone()["is_admin"])
+            if is_admin:
+                conditions = []
+                values = []
+                if user_id_filter is not None:
+                    conditions.append("user_id = %s")
+                    values.append(user_id_filter)
+            if task_id is not None:
+                conditions.append("task_id = %s")
+                values.append(task_id)
+            if status_filter:
+                conditions.append("status = %s")
+                values.append(status_filter)
+            if result:
+                conditions.append("result = %s")
+                values.append(result)
+            where = " AND ".join(conditions)
+            cursor.execute(f"SELECT COUNT(*) AS total FROM submissions WHERE {where}", values)
+            total = cursor.fetchone()["total"]
+            offset = (page - 1) * page_size
+            cursor.execute(
+                f"SELECT record_id, user_id, task_id, status, result, created_at, started_at, finished_at FROM submissions WHERE {where} ORDER BY created_at DESC, record_id DESC LIMIT %s OFFSET %s",
+                values + [page_size, offset],
+            )
+            return {"items": cursor.fetchall(), "total": total, "page": page, "page_size": page_size}
+    finally:
+        db.close()

@@ -14,8 +14,11 @@ from .pb import decode_record_info, decode_task_info, encode_task_info
 from .security import create_token, current_user, hash_password, verify_password
 
 BASE_DIR = Path(__file__).parent
+WEB_DIR = BASE_DIR / "web"
 app = FastAPI(title="Microservice OJ API")
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+if WEB_DIR.is_dir():
+    app.mount("/assets", StaticFiles(directory=WEB_DIR / "assets"), name="web-assets")
 
 
 class RegisterRequest(BaseModel):
@@ -71,8 +74,16 @@ def require_admin(user_id: int = Depends(current_user)) -> int:
 
 
 @app.get("/", include_in_schema=False)
+@app.get("/problems", include_in_schema=False)
+@app.get("/problems/{task_id}", include_in_schema=False)
+@app.get("/submissions", include_in_schema=False)
+@app.get("/submissions/{record_id}", include_in_schema=False)
+@app.get("/admin", include_in_schema=False)
+@app.get("/admin/tasks/new", include_in_schema=False)
+@app.get("/admin/tasks/{task_id}/edit", include_in_schema=False)
 def home():
-    return FileResponse(BASE_DIR / "static" / "index.html")
+    directory = WEB_DIR if WEB_DIR.is_dir() else BASE_DIR / "static"
+    return FileResponse(directory / "index.html")
 
 
 @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
@@ -332,12 +343,12 @@ def list_submissions(
             if result:
                 conditions.append("result = %s")
                 values.append(result)
-            where = " AND ".join(conditions)
-            cursor.execute(f"SELECT COUNT(*) AS total FROM submissions WHERE {where}", values)
+            where = " WHERE " + " AND ".join(conditions) if conditions else ""
+            cursor.execute(f"SELECT COUNT(*) AS total FROM submissions{where}", values)
             total = cursor.fetchone()["total"]
             offset = (page - 1) * page_size
             cursor.execute(
-                f"SELECT record_id, user_id, task_id, status, result, created_at, started_at, finished_at FROM submissions WHERE {where} ORDER BY created_at DESC, record_id DESC LIMIT %s OFFSET %s",
+                f"SELECT record_id, user_id, task_id, status, result, created_at, started_at, finished_at FROM submissions{where} ORDER BY created_at DESC, record_id DESC LIMIT %s OFFSET %s",
                 values + [page_size, offset],
             )
             return {"items": cursor.fetchall(), "total": total, "page": page, "page_size": page_size}

@@ -1,0 +1,43 @@
+services:
+  mysql:
+    image: ${OJ_IMAGE_PREFIX:-public.ecr.aws/docker/library/}mysql:8.4
+    ports: !reset []
+    restart: unless-stopped
+    command: ["--innodb-buffer-pool-size=96M", "--performance-schema=OFF"]
+    environment:
+      MYSQL_PASSWORD: ${OJ_MYSQL_PASSWORD:?required}
+      MYSQL_ROOT_PASSWORD: ${OJ_MYSQL_ROOT_PASSWORD:?required}
+  rabbitmq:
+    image: ${OJ_IMAGE_PREFIX:-public.ecr.aws/docker/library/}rabbitmq:3.13-management
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: oj
+      RABBITMQ_DEFAULT_PASS: ${OJ_RABBITMQ_PASSWORD:?required}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    hostname: rabbitmq
+  oj-api:
+    build:
+      args:
+        IMAGE_PREFIX: ${OJ_IMAGE_PREFIX:-public.ecr.aws/docker/library/}
+        WEB_STAGE: ${OJ_WEB_STAGE:-web}
+    ports: !override
+      - "0.0.0.0:19261:8000"
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: mysql+pymysql://oj:${OJ_MYSQL_PASSWORD:?required}@mysql:3306/oj
+      RABBITMQ_URL: amqp://oj:${OJ_RABBITMQ_PASSWORD:?required}@rabbitmq:5672/%2F
+      JWT_SECRET: ${OJ_JWT_SECRET:?required}
+  oj-judge:
+    build:
+      args:
+        IMAGE_PREFIX: ${OJ_IMAGE_PREFIX:-public.ecr.aws/docker/library/}
+    restart: unless-stopped
+    environment:
+      JUDGE_IMAGE: ${OJ_IMAGE_PREFIX:-public.ecr.aws/docker/library/}gcc:14
+      DATABASE_URL: mysql+pymysql://oj:${OJ_MYSQL_PASSWORD:?required}@mysql:3306/oj
+      RABBITMQ_URL: amqp://oj:${OJ_RABBITMQ_PASSWORD:?required}@rabbitmq:5672/%2F
+
+volumes:
+  rabbitmq_data:

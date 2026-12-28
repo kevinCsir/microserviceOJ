@@ -1,0 +1,95 @@
+name: Deploy OJ
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oj-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: oj-web/package-lock.json
+
+      - name: Build Vue
+        working-directory: oj-web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Deploy over SSH
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?}" "${DEPLOY_PORT:?}" "${DEPLOY_USER:?}"
+          : "${DEPLOY_SSH_KEY:?}" "${DEPLOY_KNOWN_HOSTS:?}"
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | tr -d '\r' > "$ssh_dir/known_hosts"
+          chmod 600 "$ssh_dir/key"
+
+          deploy_script=$(cat <<'REMOTE'
+          set -euo pipefail
+          cd "$HOME/microserviceOJ"
+          git fetch origin main
+          if [ "$release_sha" != "$(git rev-parse FETCH_HEAD)" ]; then
+            cat >/dev/null
+            echo 'A newer main commit is available. Skipping this deployment.'
+            exit 0
+          fi
+
+          staging=$(mktemp -d "$PWD/oj-web/.deploy.XXXXXX")
+          trap 'rm -rf -- "$staging"' EXIT
+          tar -xzf - -C "$staging"
+          test -s "$staging/dist/index.html"
+          git merge --ff-only "$release_sha"
+          if [ -d oj-web/dist ]; then
+            mv oj-web/dist "$staging/previous"
+          fi
+          mv "$staging/dist" oj-web/dist
+
+          compose=(sudo -n OJ_WEB_STAGE=prebuilt docker compose --parallel 1 -f docker-compose.yml -f compose.deploy.yml)
+          "${compose[@]}" config -q
+          "${compose[@]}" up -d --build --scale oj-api=1 --scale oj-judge=2
+          for attempt in {1..20}; do
+            if curl -fsS --max-time 4 http://127.0.0.1:19261/api/tasks >/dev/null &&
+              consumers=$("${compose[@]}" exec -T rabbitmq rabbitmqctl -q list_queues -p / name consumers) &&
+              awk '$1 == "oj_submissions" && $2 == 2 { ready=1 } END { exit !ready }' <<< "$consumers"; then
+              "${compose[@]}" ps
+              echo "Deployed $release_sha with two judge consumers."
+              exit 0
+            fi
+            sleep 3
+          done
+          "${compose[@]}" ps -a
+          echo 'API or judge consumers did not become ready.' >&2
+          exit 1
+          REMOTE
+          )
+          printf -v remote_command 'bash -c %q' "release_sha=$GITHUB_SHA"$'\n'"$deploy_script"
+          tar -czf - -C oj-web dist | ssh -T -F /dev/null -p "$DEPLOY_PORT" \
+            -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=15 -o ServerAliveInterval=20 \
+            "$DEPLOY_USER@$DEPLOY_HOST" "$remote_command"

@@ -1,3 +1,5 @@
+import MarkdownIt from 'markdown-it'
+
 export const localImageTypes = ['image/png', 'image/jpeg', 'image/webp']
 export const localImageMaxBytes = 500 * 1024
 
@@ -36,24 +38,24 @@ export function imageMarkdown(url: string, alt: string) {
   return `![${escapedAlt}](<${url}>)`
 }
 
-type Part = { text: string } | { src: string; alt: string }
+const markdown = new MarkdownIt({ html: false, breaks: true })
 
-export function descriptionParts(description: string): Part[] {
-  const parts: Part[] = []
-  const imageLine =
-    /^!\[((?:\\.|[^\]\\\r\n])*)\]\((?:<([^<>\r\n]+)>|([^)\s]+))\)[ \t]*\r?(?:\n|$)/gm
-  let start = 0
-  for (const match of description.matchAll(imageLine)) {
-    const address = match[2] ?? match[3] ?? ''
-    const src = address.startsWith('data:')
-      ? embeddedImageUrl(address)
-      : imageUrl(address)
-    if (!src) continue
-    if (match.index > start)
-      parts.push({ text: description.slice(start, match.index) })
-    parts.push({ src, alt: (match[1] ?? '').replace(/\\([\\[\]])/g, '$1') })
-    start = match.index + match[0].length
-  }
-  if (start < description.length) parts.push({ text: description.slice(start) })
-  return parts
+markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
+  const token = tokens[index]
+  const address = String(token.attrGet('src') ?? '')
+  const src = address.startsWith('data:')
+    ? embeddedImageUrl(address)
+    : imageUrl(address)
+  const alt = renderer.renderInlineAsText(token.children ?? [], options, env)
+  if (!src) return markdown.utils.escapeHtml(alt)
+
+  token.attrSet('src', src)
+  token.attrSet('alt', alt)
+  token.attrSet('loading', 'lazy')
+  token.attrSet('referrerpolicy', 'no-referrer')
+  return renderer.renderToken(tokens, index, options)
+}
+
+export function renderDescription(description: string) {
+  return markdown.render(description)
 }

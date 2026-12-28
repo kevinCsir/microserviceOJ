@@ -251,6 +251,7 @@ onUnmounted(() => {
                   id="task-description"
                   v-model="description"
                   rows="9"
+                  placeholder="支持 Markdown，可用三个反引号输入样例代码块"
                 ></textarea>
                 <div v-if="imageFormOpen" class="image-fields task-fields">
                   <div

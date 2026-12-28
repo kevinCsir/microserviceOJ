@@ -1,0 +1,177 @@
+import axios from 'axios'
+import { useAuthStore } from '../stores/auth'
+
+const api = axios.create({ baseURL: '/api', timeout: 15000 })
+
+export interface Credentials {
+  user_name: string
+  password: string
+}
+
+export interface Account {
+  user_id: number
+  user_name: string
+  is_admin: boolean
+}
+
+export interface AdminProblem {
+  task_id: number
+  task_name: string
+  submitter_count: number
+  submission_count: number
+  accepted_user_count: number
+  accepted_count: number
+  judged_count: number
+}
+
+export interface NewProblem {
+  task_name: string
+  description: string
+  tests: { input: string; output: string }[]
+}
+
+export interface AdminProblemDetail extends NewProblem {
+  task_id: number
+}
+
+export interface Problem {
+  task_id: number
+  task_name: string
+  created_at: string
+}
+
+export interface ProblemDetail extends Omit<Problem, 'created_at'> {
+  description: string
+  test_count: number
+}
+
+export interface Submission {
+  record_id: number
+  user_id: number
+  task_id: number
+  status: 'QUEUED' | 'JUDGING' | 'SUCCESS' | 'ERROR'
+  result: string | null
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface SubmissionDetail extends Submission {
+  record_info: { index: number; result: string }[]
+}
+
+interface SubmissionList {
+  items: Submission[]
+  total: number
+  page: number
+  page_size: number
+}
+
+function sessionHeaders() {
+  const { token } = useAuthStore()
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+api.interceptors.response.use(undefined, (error: unknown) => {
+  if (axios.isAxiosError(error) && error.response?.status === 401) {
+    const auth = useAuthStore()
+    if (
+      auth.token &&
+      error.config?.headers.get('Authorization') === `Bearer ${auth.token}`
+    ) {
+      auth.setToken(null)
+      auth.open('login')
+    }
+  }
+  return Promise.reject(error)
+})
+
+export function errorMessage(error: unknown) {
+  if (axios.isAxiosError(error)) {
+    const detail: unknown = error.response?.data?.detail
+    if (typeof detail === 'string') return detail
+    if (Array.isArray(detail)) return '请检查输入内容后重试'
+    if (!error.response) return '无法连接到服务，请稍后重试'
+  }
+  return '请求失败，请稍后重试'
+}
+
+export const login = (body: Credentials, signal: AbortSignal) =>
+  api
+    .post<{ access_token: string }>('/auth/login', body, { signal })
+    .then(({ data }) => data)
+
+export const register = (body: Credentials, signal: AbortSignal) =>
+  api.post('/auth/register', body, { signal })
+
+export const getAccount = (signal: AbortSignal) =>
+  api
+    .get<Account>('/auth/me', { headers: sessionHeaders(), signal })
+    .then(({ data }) => data)
+
+export const listAdminProblems = (signal: AbortSignal) =>
+  api
+    .get<AdminProblem[]>('/admin/tasks', { headers: sessionHeaders(), signal })
+    .then(({ data }) => data)
+
+export const createProblem = (body: NewProblem, signal: AbortSignal) =>
+  api.post('/admin/tasks', body, { headers: sessionHeaders(), signal })
+
+export const getAdminProblem = (id: string | number, signal: AbortSignal) =>
+  api
+    .get<AdminProblemDetail>(`/admin/tasks/${encodeURIComponent(id)}`, {
+      headers: sessionHeaders(),
+      signal,
+    })
+    .then(({ data }) => data)
+
+export const updateProblem = (
+  id: string | number,
+  body: NewProblem,
+  signal: AbortSignal,
+) =>
+  api.put(`/admin/tasks/${encodeURIComponent(id)}`, body, {
+    headers: sessionHeaders(),
+    signal,
+  })
+
+export const listProblems = (signal?: AbortSignal) =>
+  api.get<Problem[]>('/tasks', { signal }).then(({ data }) => data)
+
+export const getProblem = (id: string, signal: AbortSignal) =>
+  api
+    .get<ProblemDetail>(`/tasks/${encodeURIComponent(id)}`, { signal })
+    .then(({ data }) => data)
+
+export const listSubmissions = (page: number, signal: AbortSignal) =>
+  api
+    .get<SubmissionList>('/submissions', {
+      headers: sessionHeaders(),
+      params: { page },
+      signal,
+    })
+    .then(({ data }) => data)
+
+export const sendSubmission = (
+  task_id: number,
+  source_code: string,
+  signal: AbortSignal,
+) =>
+  api
+    .post<Pick<Submission, 'record_id' | 'status'>>(
+      '/submissions',
+      { task_id, source_code },
+      {
+        headers: sessionHeaders(),
+        signal,
+      },
+    )
+    .then(({ data }) => data)
+
+export const getSubmission = (id: string | number, signal: AbortSignal) =>
+  api
+    .get<SubmissionDetail>(`/submissions/${encodeURIComponent(id)}`, {
+      headers: sessionHeaders(),
+      signal,
+    })
+    .then(({ data }) => data)

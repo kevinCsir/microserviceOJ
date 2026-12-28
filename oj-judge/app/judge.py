@@ -18,7 +18,13 @@ def run_cpp(source_code: str, tests: list[dict]) -> tuple[str, list[dict]]:
         commands.append("timeout 2s ./main < input_%s > actual_%s 2> runtime_%s" % (index, index, index))
         commands.append("code=$?; if [ $code -eq 124 ]; then echo '__OJ__:TIME_LIMIT_EXCEEDED:%s'; exit 0; fi" % index)
         commands.append("if [ $code -ne 0 ]; then echo '__OJ__:RUNTIME_ERROR:%s'; cat runtime_%s; exit 0; fi" % (index, index))
-        commands.append("if cmp -s actual_%s expected_%s; then echo '__OJ__:ACCEPTED:%s'; else echo '__OJ__:WRONG_ANSWER:%s'; exit 0; fi" % (index, index, index, index))
+        commands.append(
+            f"diff -q -Z -- actual_{index} expected_{index} >/dev/null; "
+            "case $? in "
+            f"0) echo '__OJ__:ACCEPTED:{index}' ;; "
+            f"1) echo '__OJ__:WRONG_ANSWER:{index}'; exit 0 ;; "
+            "*) echo '__OJ__:SYSTEM_ERROR'; exit 0 ;; esac"
+        )
     commands.append("echo '__OJ__:ACCEPTED_ALL'")
     script = "\n".join(commands) + "\n"
     completed = subprocess.run(
@@ -30,6 +36,8 @@ def run_cpp(source_code: str, tests: list[dict]) -> tuple[str, list[dict]]:
     marker = next((line for line in reversed(markers) if not line.endswith("ACCEPTED_ALL")), "__OJ__:SYSTEM_ERROR")
     parts = marker.split(":")
     final_result = parts[1] if len(parts) > 1 else "SYSTEM_ERROR"
+    if final_result == "SYSTEM_ERROR":
+        raise RuntimeError("判题容器未能完成输出比较")
     if final_result == "ACCEPTED_ALL":
         result = "ACCEPTED"
     else:

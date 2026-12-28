@@ -108,6 +108,21 @@ def login(request: LoginRequest):
         db.close()
 
 
+@app.get("/api/auth/me")
+def get_current_account(user_id: int = Depends(current_user)):
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("SELECT user_id, user_name, is_admin FROM users WHERE user_id = %s", (user_id,))
+            user = cursor.fetchone()
+        if not user:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在，请重新登录")
+        user["is_admin"] = bool(user["is_admin"])
+        return user
+    finally:
+        db.close()
+
+
 @app.get("/api/tasks")
 def list_tasks(keyword: str | None = None):
     db = connection()
@@ -137,6 +152,46 @@ def get_task(task_id: int):
         db.close()
 
 
+@app.get("/api/admin/tasks")
+def list_admin_tasks(_: int = Depends(require_admin)):
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("""
+                SELECT t.task_id, t.task_name,
+                       COUNT(DISTINCT s.user_id) AS submitter_count,
+                       COUNT(s.record_id) AS submission_count,
+                       COUNT(DISTINCT CASE WHEN s.status = 'SUCCESS' AND s.result = 'ACCEPTED'
+                                           THEN s.user_id END) AS accepted_user_count,
+                       COUNT(CASE WHEN s.status = 'SUCCESS' AND s.result = 'ACCEPTED' THEN 1 END)
+                           AS accepted_count,
+                       COUNT(CASE WHEN s.status = 'SUCCESS' AND s.result <> 'SYSTEM_ERROR' THEN 1 END)
+                           AS judged_count
+                FROM tasks AS t
+                LEFT JOIN submissions AS s ON s.task_id = t.task_id
+                GROUP BY t.task_id, t.task_name
+                ORDER BY t.task_id
+            """)
+            return cursor.fetchall()
+    finally:
+        db.close()
+
+
+@app.get("/api/admin/tasks/{task_id}")
+def get_admin_task(task_id: int, _: int = Depends(require_admin)):
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("SELECT task_id, task_name, task_info FROM tasks WHERE task_id = %s", (task_id,))
+            task = cursor.fetchone()
+        if not task:
+            raise HTTPException(status_code=404, detail="题目不存在")
+        description, tests = decode_task_info(task["task_info"])
+        return {"task_id": task["task_id"], "task_name": task["task_name"], "description": description, "tests": tests}
+    finally:
+        db.close()
+
+
 @app.post("/api/admin/tasks", status_code=status.HTTP_201_CREATED)
 def create_task(request: TaskRequest, _: int = Depends(require_admin)):
     if not request.tests:
@@ -149,6 +204,26 @@ def create_task(request: TaskRequest, _: int = Depends(require_admin)):
                 (request.task_name, encode_task_info(request.description, request.tests)),
             )
             task_id = cursor.lastrowid
+        db.commit()
+        return {"task_id": task_id, "task_name": request.task_name}
+    finally:
+        db.close()
+
+
+@app.put("/api/admin/tasks/{task_id}")
+def update_task(task_id: int, request: TaskRequest, _: int = Depends(require_admin)):
+    if not request.tests:
+        raise HTTPException(status_code=400, detail="至少需要一个测试点")
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("SELECT task_id FROM tasks WHERE task_id = %s", (task_id,))
+            if not cursor.fetchone():
+                raise HTTPException(status_code=404, detail="题目不存在")
+            cursor.execute(
+                "UPDATE tasks SET task_name = %s, task_info = %s WHERE task_id = %s",
+                (request.task_name, encode_task_info(request.description, request.tests), task_id),
+            )
         db.commit()
         return {"task_id": task_id, "task_name": request.task_name}
     finally:

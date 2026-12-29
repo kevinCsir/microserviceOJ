@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { errorMessage, listAdminProblems, type AdminProblem } from '../api/oj'
+import AdminManagementNav from '../components/AdminManagementNav.vue'
+import { difficultyLabel, difficultyLevels } from '../utils/difficulty'
 
 const problems = ref<AdminProblem[]>([])
 const contestId = ref<number | ''>('')
+const difficulty = ref<number | ''>('')
 const filtered = computed(() =>
   problems.value.filter(
-    (p) => contestId.value === '' || p.contest_id === contestId.value,
+    (p) =>
+      (contestId.value === '' || p.contest_id === contestId.value) &&
+      (difficulty.value === '' || p.difficulty === difficulty.value),
   ),
 )
 const loading = ref(true)
@@ -41,13 +46,10 @@ onUnmounted(() => requests.abort())
 <template>
   <main class="page-shell">
     <div class="page-heading">
-      <h1>题目管理</h1>
-      <div class="contest-controls">
-        <RouterLink to="/admin/contests">比赛管理</RouterLink>
-        <RouterLink class="primary-button" :to="{ name: 'admin-create' }"
-          >添加题目</RouterLink
-        >
-      </div>
+      <AdminManagementNav />
+      <RouterLink class="primary-button" :to="{ name: 'admin-create' }"
+        >添加题目</RouterLink
+      >
     </div>
     <div class="contest-controls">
       <input
@@ -57,6 +59,16 @@ onUnmounted(() => requests.abort())
         placeholder="按比赛 ID"
         aria-label="按比赛 ID 筛选"
       />
+      <select v-model="difficulty" aria-label="按难度筛选">
+        <option value="">全部难度</option>
+        <option
+          v-for="level in difficultyLevels"
+          :key="level.value"
+          :value="level.value"
+        >
+          {{ level.label }}
+        </option>
+      </select>
     </div>
     <p v-if="loading" role="status">正在加载题目…</p>
     <template v-else-if="listError">
@@ -65,7 +77,13 @@ onUnmounted(() => requests.abort())
         重试
       </button>
     </template>
-    <p v-else-if="!filtered.length" class="muted">暂无题目</p>
+    <p v-else-if="!filtered.length" class="muted">
+      {{
+        contestId !== '' || difficulty !== ''
+          ? '暂无符合条件的题目'
+          : '暂无题目'
+      }}
+    </p>
     <div v-else class="table-wrap">
       <table class="data-table">
         <thead>
@@ -94,7 +112,7 @@ onUnmounted(() => requests.abort())
                 >修改</RouterLink
               >
             </td>
-            <td>{{ problem.difficulty ?? '—' }}</td>
+            <td>{{ difficultyLabel(problem.difficulty) }}</td>
             <td>
               <RouterLink
                 v-if="problem.contest_id"

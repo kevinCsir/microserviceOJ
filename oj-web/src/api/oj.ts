@@ -72,6 +72,8 @@ export interface Problem {
 
 export interface ProblemDetail extends Omit<Problem, 'created_at'> {
   contest_id: number | null
+  contest_progress?: ContestTaskProgress | null
+  submission_block?: string | null
   description: string
   seconds_to_end: number | null
   test_count: number
@@ -79,6 +81,7 @@ export interface ProblemDetail extends Omit<Problem, 'created_at'> {
 
 export interface Submission {
   record_id: number
+  contest_id?: number | null
   user_id: number
   task_id: number
   status: 'QUEUED' | 'JUDGING' | 'SUCCESS' | 'ERROR'
@@ -100,6 +103,8 @@ interface SubmissionList {
 }
 
 interface SubmissionFilters {
+  contest_id?: number
+  practice_only?: boolean
   user_id?: number
   task_id?: number
   status?: Submission['status']
@@ -170,7 +175,10 @@ export const getActivity = (signal: AbortSignal) =>
 
 export const listAdminProblems = (signal: AbortSignal) =>
   api
-    .get<AdminProblem[]>('/admin/tasks', { headers: sessionHeaders(), signal })
+    .get<AdminProblem[]>('/admin/tasks', {
+      headers: { ...sessionHeaders(), 'Cache-Control': 'no-cache' },
+      signal,
+    })
     .then(({ data }) => data)
 
 export const createProblem = (body: NewProblem, signal: AbortSignal) =>
@@ -179,27 +187,41 @@ export const createProblem = (body: NewProblem, signal: AbortSignal) =>
 export const getAdminProblem = (id: string | number, signal: AbortSignal) =>
   api
     .get<AdminProblemDetail>(`/admin/tasks/${encodeURIComponent(id)}`, {
-      headers: sessionHeaders(),
+      headers: { ...sessionHeaders(), 'Cache-Control': 'no-cache' },
       signal,
     })
     .then(({ data }) => data)
 
 export const updateProblem = (
   id: string | number,
-  body: NewProblem,
+  body: Omit<NewProblem, 'difficulty'> &
+    Partial<Pick<NewProblem, 'difficulty'>>,
   signal: AbortSignal,
 ) =>
-  api.put(`/admin/tasks/${encodeURIComponent(id)}`, body, {
-    headers: sessionHeaders(),
-    signal,
-  })
+  api
+    .put<{ difficulty?: number | null }>(
+      `/admin/tasks/${encodeURIComponent(id)}`,
+      body,
+      { headers: sessionHeaders(), signal },
+    )
+    .then(({ data }) => data)
 
 export const listProblems = (signal?: AbortSignal) =>
-  api.get<Problem[]>('/tasks', { signal }).then(({ data }) => data)
+  api
+    .get<Problem[]>('/tasks', {
+      headers: { 'Cache-Control': 'no-cache' },
+      signal,
+    })
+    .then(({ data }) => data)
 
-export const getProblem = (id: string, signal: AbortSignal) =>
+export const getProblem = (
+  id: string,
+  signal: AbortSignal,
+  contest_id?: number,
+) =>
   api
     .get<ProblemDetail>(`/tasks/${encodeURIComponent(id)}`, {
+      params: { contest_id },
       headers: sessionHeaders(),
       signal,
     })
@@ -222,11 +244,12 @@ export const sendSubmission = (
   task_id: number,
   source_code: string,
   signal: AbortSignal,
+  contest_id?: number,
 ) =>
   api
     .post<Pick<Submission, 'record_id' | 'status'>>(
       '/submissions',
-      { task_id, source_code },
+      { task_id, source_code, contest_id },
       {
         headers: sessionHeaders(),
         signal,
@@ -263,7 +286,18 @@ export interface Contest extends ContestFields {
   task_count: number
 }
 export interface ContestDetail extends Contest {
-  tasks: Omit<Problem, 'created_at'>[]
+  tasks: (Omit<Problem, 'created_at'> & {
+    progress?: ContestTaskProgress | null
+  })[]
+}
+export interface ContestTaskProgress extends Pick<
+  Submission,
+  'record_id' | 'status' | 'result'
+> {
+  submitted: number
+  accepted: number
+  judged: number
+  pending: number
 }
 export interface ContestInput extends ContestFields {
   task_ids: number[]

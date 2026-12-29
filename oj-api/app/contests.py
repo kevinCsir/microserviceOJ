@@ -17,11 +17,44 @@ WINDOWS = {
     "ENDED": "c.end_time <= UTC_TIMESTAMP()",
 }
 
-# All public task reads and submission checks use the same access predicate.
-TASK_ACCESS = f"""(t.contest_id IS NULL
-    OR EXISTS (SELECT 1 FROM users WHERE user_id=%s AND is_admin)
+# Access to the contest view of a task. Practice uses the public task view.
+CONTEST_TASK_ACCESS = f"""(EXISTS (SELECT 1 FROM users WHERE user_id=%s AND is_admin)
     OR EXISTS (SELECT 1 FROM contests c JOIN contest_users u USING (contest_id)
                WHERE c.contest_id=t.contest_id AND u.user_id=%s AND {WINDOWS["RUNNING"]}))"""
+
+
+def submission_progress(cursor, contest_id, user_id, task_ids):
+    if user_id is None or not task_ids:
+        return {}
+    cursor.execute(
+        """
+        SELECT task_id, record_id, status, result, submitted, accepted, judged, pending
+        FROM (
+            SELECT s.task_id, s.record_id, s.status, s.result,
+                   ROW_NUMBER() OVER (PARTITION BY s.task_id ORDER BY s.record_id DESC) AS position,
+                   COUNT(*) OVER (PARTITION BY s.task_id) AS submitted,
+                   COUNT(CASE WHEN s.status = 'SUCCESS' AND s.result = 'ACCEPTED' THEN 1 END)
+                       OVER (PARTITION BY s.task_id) AS accepted,
+                   COUNT(CASE WHEN s.status = 'SUCCESS' AND s.result <> 'SYSTEM_ERROR' THEN 1 END)
+                       OVER (PARTITION BY s.task_id) AS judged,
+                   COUNT(CASE WHEN s.status IN ('QUEUED', 'JUDGING') THEN 1 END)
+                       OVER (PARTITION BY s.task_id) AS pending
+            FROM submissions s
+            WHERE s.contest_id = %s AND s.user_id = %s AND s.task_id IN %s
+        ) AS progress
+        WHERE position = 1
+        """,
+        (contest_id, user_id, tuple(task_ids)),
+    )
+    return {row.pop("task_id"): row for row in cursor.fetchall()}
+
+
+def contest_submission_block(progress):
+    if progress and progress["accepted"]:
+        return "该题已通过，无法再次提交"
+    if progress and progress["pending"]:
+        return "已有提交正在等待判题"
+    return None
 
 
 class ContestRequest(BaseModel):
@@ -220,13 +253,18 @@ def contest_detail(contest_id, user_id, editing=False):
         row["tasks"] = []
         if editing:
             row["task_ids"] = ids
-        if row.pop("admin") or (row["registered"] and row["status"] == "RUNNING"):
+        is_admin = row.pop("admin")
+        if is_admin or (row["registered"] and row["status"] != "UPCOMING"):
             cursor.execute(
                 "SELECT task_id,task_name,difficulty FROM tasks WHERE contest_id=%s",
                 (contest_id,),
             )
             tasks = {t["task_id"]: t for t in cursor.fetchall()}
             row["tasks"] = [tasks[i] for i in ids if i in tasks]
+            if not editing:
+                progress = submission_progress(cursor, contest_id, user_id, tasks)
+                for task in row["tasks"]:
+                    task["progress"] = progress.get(task["task_id"])
         return row
 
 

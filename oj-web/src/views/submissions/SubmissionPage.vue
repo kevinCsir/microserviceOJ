@@ -23,6 +23,15 @@ const rate = ref<{ accepted: number; judged: number }>()
 const rateError = ref('')
 const rateLoading = ref(false)
 const fromProfile = computed(() => route.query.from === 'profile')
+const contestId = computed(() => {
+  const fallback = route.query.contest
+  return (
+    submission.value?.contest_id ??
+    (typeof fallback === 'string' && /^[1-9]\d*$/.test(fallback)
+      ? fallback
+      : null)
+  )
+})
 const submittedAt = computed(
   () => submission.value?.created_at.replace('T', ' ').slice(0, 19) ?? '',
 )
@@ -46,7 +55,7 @@ async function loadTaskName(taskId: number) {
   }
 }
 
-async function loadRate(taskId: number) {
+async function loadRate(item: SubmissionDetail) {
   const { signal } = controller
   rateLoading.value = true
   rateError.value = ''
@@ -54,7 +63,9 @@ async function loadRate(taskId: number) {
     const account = auth.account ?? (await getAccount(signal))
     if (signal.aborted) return
     const filters = {
-      task_id: taskId,
+      task_id: item.task_id,
+      contest_id: item.contest_id ?? undefined,
+      practice_only: item.contest_id === null ? true : undefined,
       user_id: account.user_id,
       status: 'SUCCESS',
       page_size: 1,
@@ -88,7 +99,7 @@ async function refresh() {
     if (item.status === 'QUEUED' || item.status === 'JUDGING') {
       timer = setTimeout(refresh, 2000)
     } else {
-      void loadRate(item.task_id)
+      void loadRate(item)
     }
   } catch (cause) {
     if (!controller.signal.aborted) error.value = errorMessage(cause)
@@ -108,6 +119,18 @@ onUnmounted(() => {
       >‹ 返回我的主页</RouterLink
     >
     <RouterLink
+      v-else-if="route.query.from === 'contest' && contestId"
+      class="back-link"
+      :to="{ name: 'contest', params: { id: contestId } }"
+      >‹ 返回比赛</RouterLink
+    >
+    <RouterLink
+      v-else-if="route.query.from === 'problems'"
+      class="back-link"
+      :to="{ name: 'problems' }"
+      >‹ 返回题库</RouterLink
+    >
+    <RouterLink
       v-else
       class="back-link"
       :to="{ name: 'submissions', query: { page: route.query.page } }"
@@ -121,7 +144,7 @@ onUnmounted(() => {
         }}
       </h1>
       <RouterLink
-        v-if="submission"
+        v-if="submission && !contestId"
         class="text-button muted"
         :to="{ name: 'problem', params: { id: submission.task_id } }"
         >查看题目 ›</RouterLink
@@ -148,14 +171,16 @@ onUnmounted(() => {
           </dd>
         </div>
         <div>
-          <dt>我的提交通过率</dt>
+          <dt>
+            {{ submission.contest_id ? '本场提交通过率' : '我的提交通过率' }}
+          </dt>
           <dd v-if="rateLoading" class="muted" role="status">正在统计…</dd>
           <dd v-else-if="rateError" class="error-text" role="alert">
             {{ rateError }}
             <button
               class="text-button"
               type="button"
-              @click="loadRate(submission.task_id)"
+              @click="loadRate(submission)"
             >
               重试
             </button>

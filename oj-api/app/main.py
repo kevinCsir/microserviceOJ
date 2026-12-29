@@ -11,7 +11,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import QUEUE_NAME, RABBITMQ_URL
-from .contests import TASK_ACCESS, Id, bind_task, router
+from .contests import (
+    CONTEST_TASK_ACCESS, Id, bind_task, contest_submission_block, router, submission_progress,
+)
 from .database import connection
 from .pb import (
     decode_record_info,
@@ -68,6 +70,7 @@ class TaskRequest(BaseModel):
 class SubmissionRequest(BaseModel):
     task_id: int
     source_code: str = Field(min_length=1)
+    contest_id: Id | None = None
 
 
 def publish_submission(record_id: int) -> None:
@@ -232,7 +235,7 @@ def get_activity(user_id: int = Depends(current_user)):
             )
             solved = cursor.fetchone()["solved"]
             cursor.execute(
-                f"""
+                """
                 SELECT t.task_id, t.task_name, recent.created_at
                 FROM (
                     SELECT task_id, MAX(created_at) AS created_at FROM submissions
@@ -242,10 +245,9 @@ def get_activity(user_id: int = Depends(current_user)):
                     LIMIT 5
                 ) AS recent
                 JOIN tasks AS t ON t.task_id = recent.task_id
-                WHERE {TASK_ACCESS}
                 ORDER BY recent.created_at DESC, t.task_id DESC
                 """,
-                (user_id, user_id, user_id),
+                (user_id,),
             )
             recent = cursor.fetchall()
 
@@ -272,7 +274,7 @@ def get_activity(user_id: int = Depends(current_user)):
 
 @app.get("/api/tasks")
 def list_tasks(keyword: str | None = None, min_difficulty: int | None = None, max_difficulty: int | None = None):
-    conditions = ["contest_id IS NULL"]
+    conditions = []
     args = []
     if keyword:
         conditions.append("task_name LIKE %s")
@@ -284,22 +286,47 @@ def list_tasks(keyword: str | None = None, min_difficulty: int | None = None, ma
         conditions.append("difficulty <= %s")
         args.append(max_difficulty)
     with connection() as db, db.cursor() as cursor:
-        cursor.execute("SELECT task_id, task_name, difficulty, created_at FROM tasks WHERE "
-                       + " AND ".join(conditions) + " ORDER BY task_id", args)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        cursor.execute(
+            "SELECT task_id, task_name, difficulty, created_at FROM tasks" + where + " ORDER BY task_id",
+            args,
+        )
         return cursor.fetchall()
 
 
 @app.get("/api/tasks/{task_id}")
-def get_task(task_id: int, user_id: int | None = Depends(optional_user)):
+def get_task(task_id: int, contest_id: Id | None = None, user_id: int | None = Depends(optional_user)):
     with connection() as db, db.cursor() as cursor:
-        cursor.execute(f"""SELECT t.task_id, t.task_name, t.task_info, t.contest_id, t.difficulty,
-                           TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), contest.end_time) AS seconds_to_end
-                           FROM tasks t LEFT JOIN contests contest ON contest.contest_id=t.contest_id
-                           WHERE t.task_id=%s AND {TASK_ACCESS}""", (task_id, user_id, user_id))
+        if contest_id is None:
+            cursor.execute(
+                """SELECT task_id, task_name, task_info, difficulty,
+                          NULL AS contest_id, NULL AS seconds_to_end
+                   FROM tasks WHERE task_id=%s""",
+                (task_id,),
+            )
+        else:
+            cursor.execute(f"""SELECT t.task_id, t.task_name, t.task_info, t.contest_id, t.difficulty,
+                           CEIL(TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(6), contest.end_time) / 1000000) AS seconds_to_end,
+                           (contest.start_time <= UTC_TIMESTAMP() AND UTC_TIMESTAMP() < contest.end_time) AS contest_open,
+                           EXISTS (SELECT 1 FROM contest_users u
+                                   WHERE u.contest_id=t.contest_id AND u.user_id=%s) AS registered
+                           FROM tasks t JOIN contests contest ON contest.contest_id=t.contest_id
+                           WHERE t.task_id=%s AND t.contest_id=%s AND {CONTEST_TASK_ACCESS}""",
+                           (user_id, task_id, contest_id, user_id, user_id))
         task = cursor.fetchone()
         if not task:
             raise HTTPException(404, "题目不存在或当前无权访问")
         description, tests = decode_task_info(task.pop("task_info"))
+        if contest_id is not None:
+            contest_open = task.pop("contest_open")
+            registered = task.pop("registered")
+            progress = submission_progress(cursor, contest_id, user_id, [task_id]).get(task_id)
+            task["contest_progress"] = progress
+            task["submission_block"] = (
+                "当前不在比赛提交时间内" if not contest_open
+                else "请先报名比赛" if not registered
+                else contest_submission_block(progress)
+            )
         return {**task, "description": description, "test_count": len(tests)}
 
 
@@ -383,8 +410,12 @@ def update_task(task_id: int, request: TaskRequest, _: int = Depends(require_adm
                 (request.task_name, encode_task_info(request.description, request.tests),
                  "difficulty" in request.model_fields_set, request.difficulty, task_id),
             )
+            cursor.execute("SELECT difficulty FROM tasks WHERE task_id = %s", (task_id,))
+            saved_difficulty = cursor.fetchone()["difficulty"]
+            if "difficulty" in request.model_fields_set and saved_difficulty != request.difficulty:
+                raise HTTPException(409, "题目难度未写入，请重试")
         db.commit()
-        return {"task_id": task_id, "task_name": request.task_name}
+        return {"task_id": task_id, "task_name": request.task_name, "difficulty": saved_difficulty}
     finally:
         db.close()
 
@@ -416,14 +447,47 @@ def create_submission(request: SubmissionRequest, user_id: int = Depends(current
     record_id = None
     try:
         with db.cursor() as cursor:
-            cursor.execute(f"SELECT task_id FROM tasks t WHERE task_id=%s AND {TASK_ACCESS} FOR SHARE",
-                           (request.task_id, user_id, user_id))
-            if not cursor.fetchone():
-                raise HTTPException(status_code=404, detail="题目不存在")
-            cursor.execute(
-                "INSERT INTO submissions (user_id, task_id, source_code, status) VALUES (%s, %s, %s, 'QUEUED')",
-                (user_id, request.task_id, request.source_code),
-            )
+            # Each read after the registration lock must see earlier submissions
+            # committed by another request for this contestant.
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            contest_id = request.contest_id
+            if contest_id is not None:
+                # Lock the contest before its tasks, as the contest editor does.
+                cursor.execute("SELECT contest_id FROM contests WHERE contest_id=%s FOR SHARE", (contest_id,))
+                if not cursor.fetchone():
+                    raise HTTPException(404, "比赛不存在")
+                cursor.execute(
+                    "SELECT user_id FROM contest_users WHERE contest_id=%s AND user_id=%s FOR UPDATE",
+                    (contest_id, user_id),
+                )
+                if not cursor.fetchone():
+                    raise HTTPException(403, "请先报名比赛")
+            cursor.execute("SELECT contest_id FROM tasks WHERE task_id=%s FOR SHARE", (request.task_id,))
+            locked_task = cursor.fetchone()
+            if not locked_task:
+                raise HTTPException(404, "题目不存在")
+            if contest_id is not None and locked_task["contest_id"] != contest_id:
+                raise HTTPException(409, "该题不属于这场比赛")
+
+            if contest_id is None:
+                cursor.execute(
+                    "INSERT INTO submissions (user_id, task_id, source_code, status) VALUES (%s, %s, %s, 'QUEUED')",
+                    (user_id, request.task_id, request.source_code),
+                )
+            else:
+                progress = submission_progress(cursor, contest_id, user_id, [request.task_id]).get(request.task_id)
+                blocked = contest_submission_block(progress)
+                if blocked:
+                    raise HTTPException(409, blocked)
+                cursor.execute(
+                    """INSERT INTO submissions (user_id, task_id, source_code, status, contest_id)
+                       SELECT %s, %s, %s, 'QUEUED', c.contest_id FROM contests c
+                       WHERE c.contest_id=%s AND c.start_time<=UTC_TIMESTAMP()
+                         AND UTC_TIMESTAMP()<c.end_time""",
+                    (user_id, request.task_id, request.source_code, contest_id),
+                )
+                if cursor.rowcount != 1:
+                    raise HTTPException(409, "当前不在比赛提交时间内")
             record_id = cursor.lastrowid
         db.commit()
     finally:
@@ -467,6 +531,8 @@ def get_submission(record_id: int, user_id: int = Depends(current_user)):
 @app.get("/api/submissions")
 def list_submissions(
     task_id: int | None = None,
+    contest_id: Id | None = None,
+    practice_only: bool = False,
     user_id_filter: int | None = Query(default=None, alias="user_id"),
     status_filter: str | None = Query(default=None, alias="status"),
     result: str | None = None,
@@ -490,6 +556,11 @@ def list_submissions(
             if task_id is not None:
                 conditions.append("task_id = %s")
                 values.append(task_id)
+            if contest_id is not None:
+                conditions.append("contest_id = %s")
+                values.append(contest_id)
+            elif practice_only:
+                conditions.append("contest_id IS NULL")
             if status_filter:
                 conditions.append("status = %s")
                 values.append(status_filter)

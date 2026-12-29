@@ -22,14 +22,26 @@ def migrate():
         cursor.execute("SELECT GET_LOCK('oj:002_contests', 60) AS acquired")
         if cursor.fetchone()["acquired"] != 1:
             raise RuntimeError("Contest migration lock timeout")
+        migrations = Path(__file__).resolve().parents[2] / "migrations"
         cursor.execute("SHOW COLUMNS FROM tasks LIKE 'contest_id'")
+        if not cursor.fetchone():
+            path = migrations / "002_contests.sql"
+            for statement in path.read_text().split(";"):
+                if statement.strip():
+                    cursor.execute(statement)
+
+        cursor.execute("SHOW INDEX FROM submissions WHERE Key_name = 'idx_submissions_contest_user_task'")
         if cursor.fetchone():
             return
-        # The last statement adds both columns atomically. Prior DDL is retryable.
-        path = Path(__file__).resolve().parents[2] / "migrations/002_contests.sql"
-        for statement in path.read_text().split(";"):
-            if statement.strip():
-                cursor.execute(statement)
+        add_column, backfill, add_index, _ = (
+            migrations / "003_contest_submissions.sql"
+        ).read_text().split(";")
+        cursor.execute("SHOW COLUMNS FROM submissions LIKE 'contest_id'")
+        if not cursor.fetchone():
+            cursor.execute(add_column)
+        cursor.execute(backfill)
+        db.commit()
+        cursor.execute(add_index)
 
 
 if __name__ == "__main__":

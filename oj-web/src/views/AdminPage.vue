@@ -1,8 +1,14 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { errorMessage, listAdminProblems, type AdminProblem } from '../api/oj'
 
 const problems = ref<AdminProblem[]>([])
+const contestId = ref<number | ''>('')
+const filtered = computed(() =>
+  problems.value.filter(
+    (p) => contestId.value === '' || p.contest_id === contestId.value,
+  ),
+)
 const loading = ref(true)
 const listError = ref('')
 const requests = new AbortController()
@@ -36,9 +42,21 @@ onUnmounted(() => requests.abort())
   <main class="page-shell">
     <div class="page-heading">
       <h1>题目管理</h1>
-      <RouterLink class="primary-button" :to="{ name: 'admin-create' }"
-        >添加题目</RouterLink
-      >
+      <div class="contest-controls">
+        <RouterLink to="/admin/contests">比赛管理</RouterLink>
+        <RouterLink class="primary-button" :to="{ name: 'admin-create' }"
+          >添加题目</RouterLink
+        >
+      </div>
+    </div>
+    <div class="contest-controls">
+      <input
+        type="number"
+        min="1"
+        v-model.number="contestId"
+        placeholder="按比赛 ID"
+        aria-label="按比赛 ID 筛选"
+      />
     </div>
     <p v-if="loading" role="status">正在加载题目…</p>
     <template v-else-if="listError">
@@ -47,13 +65,15 @@ onUnmounted(() => requests.abort())
         重试
       </button>
     </template>
-    <p v-else-if="!problems.length" class="muted">暂无题目</p>
+    <p v-else-if="!filtered.length" class="muted">暂无题目</p>
     <div v-else class="table-wrap">
       <table class="data-table">
         <thead>
           <tr>
             <th scope="col">题号</th>
             <th scope="col">题目名称</th>
+            <th>难度</th>
+            <th>比赛 ID</th>
             <th scope="col">提交人数</th>
             <th scope="col">总提交次数</th>
             <th scope="col">通过次数</th>
@@ -61,7 +81,7 @@ onUnmounted(() => requests.abort())
           </tr>
         </thead>
         <tbody>
-          <tr v-for="problem in problems" :key="problem.task_id">
+          <tr v-for="problem in filtered" :key="problem.task_id">
             <td>{{ problem.task_id }}</td>
             <td>
               <RouterLink
@@ -73,6 +93,13 @@ onUnmounted(() => requests.abort())
                 :to="{ name: 'admin-edit', params: { id: problem.task_id } }"
                 >修改</RouterLink
               >
+            </td>
+            <td>{{ problem.difficulty ?? '—' }}</td>
+            <td>
+              <RouterLink
+                v-if="problem.contest_id"
+                :to="'/contests/' + problem.contest_id"
+                >{{ problem.contest_id }}</RouterLink><span v-else>—</span>
             </td>
             <td>{{ problem.submitter_count }}</td>
             <td>{{ problem.submission_count }}</td>

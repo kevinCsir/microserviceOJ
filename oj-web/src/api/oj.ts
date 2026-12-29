@@ -38,7 +38,12 @@ export interface Activity {
   recent: Pick<Problem, 'task_id' | 'task_name' | 'created_at'>[]
 }
 
-export interface AdminProblem {
+interface TaskFields {
+  difficulty: number | null
+  contest_id: number | null
+}
+
+export interface AdminProblem extends TaskFields {
   task_id: number
   task_name: string
   submitter_count: number
@@ -48,7 +53,7 @@ export interface AdminProblem {
   judged_count: number
 }
 
-export interface NewProblem {
+export interface NewProblem extends TaskFields {
   task_name: string
   description: string
   tests: { input: string; output: string }[]
@@ -59,13 +64,16 @@ export interface AdminProblemDetail extends NewProblem {
 }
 
 export interface Problem {
+  difficulty: number | null
   task_id: number
   task_name: string
   created_at: string
 }
 
 export interface ProblemDetail extends Omit<Problem, 'created_at'> {
+  contest_id: number | null
   description: string
+  seconds_to_end: number | null
   test_count: number
 }
 
@@ -191,7 +199,10 @@ export const listProblems = (signal?: AbortSignal) =>
 
 export const getProblem = (id: string, signal: AbortSignal) =>
   api
-    .get<ProblemDetail>(`/tasks/${encodeURIComponent(id)}`, { signal })
+    .get<ProblemDetail>(`/tasks/${encodeURIComponent(id)}`, {
+      headers: sessionHeaders(),
+      signal,
+    })
     .then(({ data }) => data)
 
 export const listSubmissions = (
@@ -230,3 +241,85 @@ export const getSubmission = (id: string | number, signal: AbortSignal) =>
       signal,
     })
     .then(({ data }) => data)
+
+export const statusLabels = {
+  UPCOMING: '未开始',
+  RUNNING: '进行中',
+  ENDED: '已结束',
+}
+export type ContestStatus = keyof typeof statusLabels
+interface ContestFields {
+  contest_name: string
+  description: string
+  start_time: string
+  end_time: string
+}
+export interface Contest extends ContestFields {
+  contest_id: number
+  server_time: string
+  status: ContestStatus
+  registered: boolean
+  participant_count: number
+  task_count: number
+}
+export interface ContestDetail extends Contest {
+  tasks: Omit<Problem, 'created_at'>[]
+}
+export interface ContestInput extends ContestFields {
+  task_ids: number[]
+}
+
+export const listContests = (
+  admin: boolean,
+  params: {
+    page: number
+    keyword: string
+    status?: ContestStatus
+    registered?: boolean
+  },
+  signal: AbortSignal,
+) =>
+  api
+    .get<{ items: Contest[]; total: number }>(
+      admin ? '/admin/contests' : '/contests',
+      { params, headers: sessionHeaders(), signal },
+    )
+    .then(({ data }) => data)
+
+export const getContest = (id: number, signal: AbortSignal) =>
+  api
+    .get<ContestDetail>(`/contests/${id}`, {
+      headers: sessionHeaders(),
+      signal,
+    })
+    .then(({ data }) => data)
+
+export const getAdminContest = (id: number, signal: AbortSignal) =>
+  api
+    .get<ContestInput>(`/admin/contests/${id}`, {
+      headers: sessionHeaders(),
+      signal,
+    })
+    .then(({ data }) => data)
+
+export const saveContest = (
+  id: number | undefined,
+  body: ContestInput,
+  signal: AbortSignal,
+) =>
+  api
+    .request<{ contest_id: number }>({
+      method: id ? 'PUT' : 'POST',
+      url: id ? `/admin/contests/${id}` : '/admin/contests',
+      data: body,
+      headers: sessionHeaders(),
+      signal,
+    })
+    .then(({ data }) => data)
+
+export const registerContest = (id: number, signal: AbortSignal) =>
+  api.post(
+    `/contests/${id}/register`,
+    {},
+    { headers: sessionHeaders(), signal },
+  )

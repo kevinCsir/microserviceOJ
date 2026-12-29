@@ -393,3 +393,36 @@ h1 {
     padding-block: 12px;
   }
 }
+
+.contest-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+}
+.contest-controls select,
+.contest-controls input[type='number'] {
+  border: 1px solid #ddd;
+  background: #fff;
+  padding: 9px 12px;
+  font: inherit;
+  border-radius: 7px;
+  width: 124px;
+}
+.contest-status {
+  display: inline-block;
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--muted);
+  padding: 4px 9px;
+  font-size: 13px;
+}
+.contest-status.RUNNING {
+  background: #e5f6ed;
+  color: #126640;
+}
+.contest-status.UPCOMING {
+  background: #edf3ff;
+  color: #285390;
+}

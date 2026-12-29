@@ -19,5 +19,6 @@ COPY oj-api/requirements.txt requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 COPY oj-api/app ./app
 COPY proto /proto
+COPY migrations /migrations
 COPY --from=web-assets /web/dist ./app/web
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "python -m app.migrate && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]

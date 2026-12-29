@@ -4,15 +4,23 @@ import { errorMessage, listProblems, type Problem } from '../../api/oj'
 
 const problems = ref<Problem[]>([])
 const query = ref('')
+const min = ref<number | ''>('')
+const max = ref<number | ''>('')
+function resetDifficulty() {
+  min.value = ''
+  max.value = ''
+}
 const loading = ref(true)
 const error = ref('')
 const controller = new AbortController()
 const filtered = computed(() => {
   const keyword = query.value.trim().toLowerCase()
   return problems.value.filter(
-    ({ task_id, task_name }) =>
-      String(task_id).includes(keyword) ||
-      task_name.toLowerCase().includes(keyword),
+    ({ task_id, task_name, difficulty }) =>
+      (min.value === '' || (difficulty !== null && difficulty >= min.value)) &&
+      (max.value === '' || (difficulty !== null && difficulty <= max.value)) &&
+      (String(task_id).includes(keyword) ||
+        task_name.toLowerCase().includes(keyword)),
   )
 })
 
@@ -42,6 +50,25 @@ onUnmounted(() => controller.abort())
         />
       </label>
     </div>
+    <div class="contest-controls">
+      难度区间<input
+        v-model.number="min"
+        type="number"
+        placeholder="最低难度"
+        aria-label="最低难度"
+      />–<input
+        v-model.number="max"
+        type="number"
+        placeholder="最高难度"
+        aria-label="最高难度"
+      /><button
+        v-if="min !== '' || max !== ''"
+        class="text-button"
+        @click="resetDifficulty"
+      >
+        清空
+      </button>
+    </div>
     <p v-if="loading" class="muted" role="status">正在加载题目…</p>
     <p v-else-if="error" class="error-text" role="alert">{{ error }}</p>
     <section v-else aria-label="题目列表">
@@ -58,7 +85,12 @@ onUnmounted(() => controller.abort())
           >
             <span class="problem-id">{{ problem.task_id }}.</span>
             {{ problem.task_name }}
-            <span class="row-arrow" aria-hidden="true">›</span>
+            <span class="muted" style="margin-left: auto"
+              >难度 {{ problem.difficulty ?? '—' }}</span
+            >
+            <span class="row-arrow" style="margin-left: 4px" aria-hidden="true"
+              >›</span
+            >
           </RouterLink>
         </li>
       </ul>

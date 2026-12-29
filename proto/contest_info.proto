@@ -1,0 +1,7 @@
+syntax = "proto3";
+
+message ContestInfo {
+  uint32 version = 1;
+  string description = 2;
+  repeated int64 task_ids = 3;
+}

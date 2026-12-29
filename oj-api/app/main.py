@@ -3,7 +3,6 @@ import binascii
 import json
 from datetime import date, timedelta
 from pathlib import Path
-from urllib.parse import urlparse
 
 import pika
 from fastapi import Depends, FastAPI, HTTPException, Query, status
@@ -12,13 +11,28 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import QUEUE_NAME, RABBITMQ_URL
+from .contests import TASK_ACCESS, Id, bind_task, router
 from .database import connection
-from .pb import decode_record_info, decode_task_info, decode_user_info, encode_task_info, encode_user_info
-from .security import create_token, current_user, hash_password, verify_password
+from .pb import (
+    decode_record_info,
+    decode_task_info,
+    decode_user_info,
+    encode_task_info,
+    encode_user_info,
+)
+from .security import (
+    create_token,
+    current_user,
+    hash_password,
+    optional_user,
+    require_admin,
+    verify_password,
+)
 
 BASE_DIR = Path(__file__).parent
 WEB_DIR = BASE_DIR / "web"
 app = FastAPI(title="Microservice OJ API")
+app.include_router(router)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 if WEB_DIR.is_dir():
     app.mount("/assets", StaticFiles(directory=WEB_DIR / "assets"), name="web-assets")
@@ -47,6 +61,8 @@ class TaskRequest(BaseModel):
     task_name: str = Field(min_length=1, max_length=128)
     description: str
     tests: list[dict]
+    difficulty: int | None = Field(None, strict=True, ge=-2147483648, le=2147483647)
+    contest_id: Id | None = None
 
 
 class SubmissionRequest(BaseModel):
@@ -72,19 +88,11 @@ def publish_submission(record_id: int) -> None:
         connection_object.close()
 
 
-def require_admin(user_id: int = Depends(current_user)) -> int:
-    db = connection()
-    try:
-        with db.cursor() as cursor:
-            cursor.execute("SELECT is_admin FROM users WHERE user_id = %s", (user_id,))
-            user = cursor.fetchone()
-        if not user or not user["is_admin"]:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="需要管理员权限")
-        return user_id
-    finally:
-        db.close()
-
-
+@app.get("/contests", include_in_schema=False)
+@app.get("/contests/{contest_id}", include_in_schema=False)
+@app.get("/admin/contests", include_in_schema=False)
+@app.get("/admin/contests/new", include_in_schema=False)
+@app.get("/admin/contests/{contest_id}/edit", include_in_schema=False)
 @app.get("/", include_in_schema=False)
 @app.get("/problems", include_in_schema=False)
 @app.get("/problems/{task_id}", include_in_schema=False)
@@ -224,7 +232,7 @@ def get_activity(user_id: int = Depends(current_user)):
             )
             solved = cursor.fetchone()["solved"]
             cursor.execute(
-                """
+                f"""
                 SELECT t.task_id, t.task_name, recent.created_at
                 FROM (
                     SELECT task_id, MAX(created_at) AS created_at FROM submissions
@@ -234,9 +242,10 @@ def get_activity(user_id: int = Depends(current_user)):
                     LIMIT 5
                 ) AS recent
                 JOIN tasks AS t ON t.task_id = recent.task_id
+                WHERE {TASK_ACCESS}
                 ORDER BY recent.created_at DESC, t.task_id DESC
                 """,
-                (user_id,),
+                (user_id, user_id, user_id),
             )
             recent = cursor.fetchall()
 
@@ -262,41 +271,45 @@ def get_activity(user_id: int = Depends(current_user)):
 
 
 @app.get("/api/tasks")
-def list_tasks(keyword: str | None = None):
-    db = connection()
-    try:
-        with db.cursor() as cursor:
-            if keyword:
-                cursor.execute("SELECT task_id, task_name, created_at FROM tasks WHERE task_name LIKE %s ORDER BY task_id", (f"%{keyword}%",))
-            else:
-                cursor.execute("SELECT task_id, task_name, created_at FROM tasks ORDER BY task_id")
-            return cursor.fetchall()
-    finally:
-        db.close()
+def list_tasks(keyword: str | None = None, min_difficulty: int | None = None, max_difficulty: int | None = None):
+    conditions = ["contest_id IS NULL"]
+    args = []
+    if keyword:
+        conditions.append("task_name LIKE %s")
+        args.append(f"%{keyword}%")
+    if min_difficulty is not None:
+        conditions.append("difficulty >= %s")
+        args.append(min_difficulty)
+    if max_difficulty is not None:
+        conditions.append("difficulty <= %s")
+        args.append(max_difficulty)
+    with connection() as db, db.cursor() as cursor:
+        cursor.execute("SELECT task_id, task_name, difficulty, created_at FROM tasks WHERE "
+                       + " AND ".join(conditions) + " ORDER BY task_id", args)
+        return cursor.fetchall()
 
 
 @app.get("/api/tasks/{task_id}")
-def get_task(task_id: int):
-    db = connection()
-    try:
-        with db.cursor() as cursor:
-            cursor.execute("SELECT task_id, task_name, task_info FROM tasks WHERE task_id = %s", (task_id,))
-            task = cursor.fetchone()
+def get_task(task_id: int, user_id: int | None = Depends(optional_user)):
+    with connection() as db, db.cursor() as cursor:
+        cursor.execute(f"""SELECT t.task_id, t.task_name, t.task_info, t.contest_id, t.difficulty,
+                           TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), contest.end_time) AS seconds_to_end
+                           FROM tasks t LEFT JOIN contests contest ON contest.contest_id=t.contest_id
+                           WHERE t.task_id=%s AND {TASK_ACCESS}""", (task_id, user_id, user_id))
+        task = cursor.fetchone()
         if not task:
-            raise HTTPException(status_code=404, detail="题目不存在")
-        description, tests = decode_task_info(task["task_info"])
-        return {"task_id": task["task_id"], "task_name": task["task_name"], "description": description, "test_count": len(tests)}
-    finally:
-        db.close()
+            raise HTTPException(404, "题目不存在或当前无权访问")
+        description, tests = decode_task_info(task.pop("task_info"))
+        return {**task, "description": description, "test_count": len(tests)}
 
 
 @app.get("/api/admin/tasks")
-def list_admin_tasks(_: int = Depends(require_admin)):
+def list_admin_tasks(contest_id: Id | None = None, _: int = Depends(require_admin)):
     db = connection()
     try:
         with db.cursor() as cursor:
             cursor.execute("""
-                SELECT t.task_id, t.task_name,
+                SELECT t.task_id, t.task_name, t.difficulty, t.contest_id,
                        COUNT(DISTINCT s.user_id) AS submitter_count,
                        COUNT(s.record_id) AS submission_count,
                        COUNT(DISTINCT CASE WHEN s.status = 'SUCCESS' AND s.result = 'ACCEPTED'
@@ -307,9 +320,10 @@ def list_admin_tasks(_: int = Depends(require_admin)):
                            AS judged_count
                 FROM tasks AS t
                 LEFT JOIN submissions AS s ON s.task_id = t.task_id
-                GROUP BY t.task_id, t.task_name
+                WHERE %s IS NULL OR t.contest_id = %s
+                GROUP BY t.task_id, t.task_name, t.difficulty, t.contest_id
                 ORDER BY t.task_id
-            """)
+            """, (contest_id, contest_id))
             return cursor.fetchall()
     finally:
         db.close()
@@ -320,12 +334,12 @@ def get_admin_task(task_id: int, _: int = Depends(require_admin)):
     db = connection()
     try:
         with db.cursor() as cursor:
-            cursor.execute("SELECT task_id, task_name, task_info FROM tasks WHERE task_id = %s", (task_id,))
+            cursor.execute("SELECT task_id, task_name, difficulty, contest_id, task_info FROM tasks WHERE task_id = %s", (task_id,))
             task = cursor.fetchone()
         if not task:
             raise HTTPException(status_code=404, detail="题目不存在")
-        description, tests = decode_task_info(task["task_info"])
-        return {"task_id": task["task_id"], "task_name": task["task_name"], "description": description, "tests": tests}
+        description, tests = decode_task_info(task.pop("task_info"))
+        return {**task, "description": description, "tests": tests}
     finally:
         db.close()
 
@@ -338,10 +352,12 @@ def create_task(request: TaskRequest, _: int = Depends(require_admin)):
     try:
         with db.cursor() as cursor:
             cursor.execute(
-                "INSERT INTO tasks (task_name, task_info) VALUES (%s, %s)",
-                (request.task_name, encode_task_info(request.description, request.tests)),
+                "INSERT INTO tasks (task_name, task_info, difficulty) VALUES (%s, %s, %s)",
+                (request.task_name, encode_task_info(request.description, request.tests), request.difficulty),
             )
             task_id = cursor.lastrowid
+            if request.contest_id is not None:
+                bind_task(cursor, task_id, None, request.contest_id)
         db.commit()
         return {"task_id": task_id, "task_name": request.task_name}
     finally:
@@ -355,12 +371,17 @@ def update_task(task_id: int, request: TaskRequest, _: int = Depends(require_adm
     db = connection()
     try:
         with db.cursor() as cursor:
-            cursor.execute("SELECT task_id FROM tasks WHERE task_id = %s", (task_id,))
-            if not cursor.fetchone():
-                raise HTTPException(status_code=404, detail="题目不存在")
+            cursor.execute("SELECT contest_id FROM tasks WHERE task_id = %s", (task_id,))
+            task = cursor.fetchone()
+            if not task:
+                raise HTTPException(404, "题目不存在")
+            if "contest_id" in request.model_fields_set and task["contest_id"] != request.contest_id:
+                bind_task(cursor, task_id, task["contest_id"], request.contest_id)
             cursor.execute(
-                "UPDATE tasks SET task_name = %s, task_info = %s WHERE task_id = %s",
-                (request.task_name, encode_task_info(request.description, request.tests), task_id),
+                """UPDATE tasks SET task_name=%s, task_info=%s, difficulty=IF(%s, %s, difficulty)
+                   WHERE task_id=%s""",
+                (request.task_name, encode_task_info(request.description, request.tests),
+                 "difficulty" in request.model_fields_set, request.difficulty, task_id),
             )
         db.commit()
         return {"task_id": task_id, "task_name": request.task_name}
@@ -373,6 +394,10 @@ def delete_task(task_id: int, _: int = Depends(require_admin)):
     db = connection()
     try:
         with db.cursor() as cursor:
+            cursor.execute("SELECT contest_id FROM tasks WHERE task_id=%s FOR UPDATE", (task_id,))
+            task = cursor.fetchone()
+            if task and task["contest_id"] is not None:
+                raise HTTPException(409, "请先将题目移出比赛")
             cursor.execute("SELECT COUNT(*) AS count FROM submissions WHERE task_id = %s", (task_id,))
             if cursor.fetchone()["count"]:
                 raise HTTPException(status_code=409, detail="题目已经存在提交记录，不能删除")
@@ -391,7 +416,8 @@ def create_submission(request: SubmissionRequest, user_id: int = Depends(current
     record_id = None
     try:
         with db.cursor() as cursor:
-            cursor.execute("SELECT task_id FROM tasks WHERE task_id = %s", (request.task_id,))
+            cursor.execute(f"SELECT task_id FROM tasks t WHERE task_id=%s AND {TASK_ACCESS} FOR SHARE",
+                           (request.task_id, user_id, user_id))
             if not cursor.fetchone():
                 raise HTTPException(status_code=404, detail="题目不存在")
             cursor.execute(

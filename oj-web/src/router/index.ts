@@ -4,6 +4,34 @@ import { useAuthStore } from '../stores/auth'
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
+    {
+      path: '/contests',
+      name: 'contests',
+      component: () => import('../views/contests/ContestList.vue'),
+    },
+    {
+      path: '/contests/:id',
+      name: 'contest',
+      component: () => import('../views/contests/ContestPage.vue'),
+    },
+    {
+      path: '/admin/contests',
+      name: 'admin-contests',
+      meta: { requiresAuth: true, requiresAdmin: true },
+      component: () => import('../views/contests/ContestList.vue'),
+    },
+    {
+      path: '/admin/contests/new',
+      name: 'contest-create',
+      meta: { requiresAuth: true, requiresAdmin: true },
+      component: () => import('../views/contests/ContestEditor.vue'),
+    },
+    {
+      path: '/admin/contests/:id/edit',
+      name: 'contest-edit',
+      meta: { requiresAuth: true, requiresAdmin: true },
+      component: () => import('../views/contests/ContestEditor.vue'),
+    },
     { path: '/', redirect: '/problems' },
     {
       path: '/profile',

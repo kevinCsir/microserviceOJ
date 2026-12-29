@@ -87,3 +87,19 @@ def decode_record_info(data: bytes) -> list[dict]:
     fields = _read_fields(data)
     compressed = fields.get(2, b"")
     return json.loads(zlib.decompress(compressed).decode()) if compressed else []
+
+
+def encode_contest_info(description: str, task_ids: list[int]) -> bytes:
+    packed = b"".join(_varint(task_id) for task_id in task_ids)
+    return _varint(8) + _varint(1) + _field(2, description.encode()) + _field(3, packed)
+
+
+def decode_contest_info(data: bytes) -> tuple[str, list[int]]:
+    fields = _read_fields(data)
+    packed = fields.get(3, b"")
+    task_ids = []
+    position = 0
+    while position < len(packed):
+        task_id, position = _read_varint(packed, position)
+        task_ids.append(task_id)
+    return fields.get(2, b"").decode(), task_ids

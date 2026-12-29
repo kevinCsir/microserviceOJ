@@ -57,6 +57,9 @@ watch(
           :class="{ active: route.name === 'problem' }"
           >题库</RouterLink
         >
+        <RouterLink to="/contests" :class="{ active: route.name === 'contest' }"
+          >比赛</RouterLink
+        >
         <RouterLink
           :to="{ name: 'submissions' }"
           :class="{ active: route.name === 'submission' }"
@@ -66,8 +69,7 @@ watch(
           v-if="auth.account?.is_admin"
           :to="{ name: 'admin' }"
           :class="{
-            active:
-              route.name === 'admin-create' || route.name === 'admin-edit',
+            active: route.path.startsWith('/admin/'),
           }"
           >管理后台</RouterLink
         >

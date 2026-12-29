@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
+import { defineAsyncComponent, watch, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   errorMessage,
@@ -23,13 +23,35 @@ const loadError = ref('')
 const submitError = ref('')
 const submitting = ref(false)
 
-onMounted(async () => {
-  try {
-    problem.value = await getProblem(String(route.params.id), controller.signal)
-  } catch (cause) {
-    if (!controller.signal.aborted) loadError.value = errorMessage(cause)
-  }
-})
+const refresh = ref(0)
+watch(
+  [() => auth.token, refresh],
+  async (_, __, cleanup) => {
+    const load = new AbortController()
+    let timer: number | undefined
+    cleanup(() => {
+      load.abort()
+      clearTimeout(timer)
+    })
+    problem.value = undefined
+    loadError.value = ''
+
+    try {
+      const data = await getProblem(String(route.params.id), load.signal)
+      if (load.signal.aborted) return
+      problem.value = data
+      if (data.seconds_to_end !== null && data.seconds_to_end > 0) {
+        timer = window.setTimeout(
+          () => refresh.value++,
+          Math.min(2147483647, data.seconds_to_end * 1000 + 200),
+        )
+      }
+    } catch (cause) {
+      if (!load.signal.aborted) loadError.value = errorMessage(cause)
+    }
+  },
+  { immediate: true },
+)
 onUnmounted(() => controller.abort())
 
 async function submit() {
@@ -64,7 +86,13 @@ async function submit() {
 
 <template>
   <main class="page-shell problem-page">
-    <RouterLink class="back-link" :to="{ name: 'problems' }"
+    <RouterLink
+      v-if="problem?.contest_id"
+      class="back-link"
+      :to="'/contests/' + problem.contest_id"
+      >‹ 返回比赛</RouterLink
+    >
+    <RouterLink v-else class="back-link" :to="{ name: 'problems' }"
       >‹ 返回题库</RouterLink
     >
     <p v-if="loadError" class="error-text" role="alert">{{ loadError }}</p>
@@ -74,6 +102,7 @@ async function submit() {
         <div class="panel-bar">题目描述</div>
         <div class="panel-body">
           <h1>{{ problem.task_id }}. {{ problem.task_name }}</h1>
+          <p class="muted">难度 {{ problem.difficulty ?? '—' }}</p>
           <ProblemDescription :description="problem.description" />
         </div>
       </section>

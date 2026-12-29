@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { errorMessage, getAccount } from './api/oj'
+import AccountMenu from './components/AccountMenu.vue'
 import AuthDialog from './components/AuthDialog.vue'
 import { useAuthStore } from './stores/auth'
 
@@ -21,7 +22,7 @@ watch(
     onCleanup(() => controller.abort())
     try {
       const account = await getAccount(controller.signal)
-      if (!controller.signal.aborted && auth.token === token)
+      if (!controller.signal.aborted && auth.token === token && !auth.account)
         auth.account = account
     } catch (cause) {
       if (!controller.signal.aborted && auth.token === token) {
@@ -72,14 +73,7 @@ watch(
         >
       </nav>
       <div class="account">
-        <button
-          v-if="auth.token"
-          class="text-button"
-          type="button"
-          @click="auth.setToken(null)"
-        >
-          退出登录
-        </button>
+        <AccountMenu v-if="auth.token" />
         <template v-else>
           <button
             class="text-button"

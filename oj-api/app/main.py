@@ -1,4 +1,7 @@
+import base64
+import binascii
 import json
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -6,11 +9,11 @@ import pika
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .config import QUEUE_NAME, RABBITMQ_URL
 from .database import connection
-from .pb import decode_record_info, decode_task_info, encode_task_info
+from .pb import decode_record_info, decode_task_info, decode_user_info, encode_task_info, encode_user_info
 from .security import create_token, current_user, hash_password, verify_password
 
 BASE_DIR = Path(__file__).parent
@@ -29,6 +32,15 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     user_name: str
     password: str
+
+
+class ProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    display_name: str = Field(default="", max_length=32)
+    signature: str = Field(default="", max_length=160)
+    birthday: date | None = None
+    avatar: str = Field(default="", max_length=len("data:image/jpeg;base64,") + 4 * ((64 * 1024 + 2) // 3))
 
 
 class TaskRequest(BaseModel):
@@ -78,6 +90,8 @@ def require_admin(user_id: int = Depends(current_user)) -> int:
 @app.get("/problems/{task_id}", include_in_schema=False)
 @app.get("/submissions", include_in_schema=False)
 @app.get("/submissions/{record_id}", include_in_schema=False)
+@app.get("/profile", include_in_schema=False)
+@app.get("/profile/edit", include_in_schema=False)
 @app.get("/admin", include_in_schema=False)
 @app.get("/admin/tasks/new", include_in_schema=False)
 @app.get("/admin/tasks/{task_id}/edit", include_in_schema=False)
@@ -121,15 +135,128 @@ def login(request: LoginRequest):
 
 @app.get("/api/auth/me")
 def get_current_account(user_id: int = Depends(current_user)):
+    account = get_profile(user_id)
+    return {key: account[key] for key in ("user_id", "user_name", "is_admin", "display_name", "avatar")}
+
+
+def read_profile(cursor, user_id: int) -> dict:
+    cursor.execute(
+        "SELECT user_id, user_name, is_admin, user_info, created_at FROM users WHERE user_id = %s",
+        (user_id,),
+    )
+    user = cursor.fetchone()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在，请重新登录")
+    user["is_admin"] = bool(user["is_admin"])
+    return {**decode_user_info(user.pop("user_info")), **user}
+
+
+@app.get("/api/users/me/profile")
+def get_profile(user_id: int = Depends(current_user)):
     db = connection()
     try:
         with db.cursor() as cursor:
-            cursor.execute("SELECT user_id, user_name, is_admin FROM users WHERE user_id = %s", (user_id,))
-            user = cursor.fetchone()
-        if not user:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在，请重新登录")
-        user["is_admin"] = bool(user["is_admin"])
+            return read_profile(cursor, user_id)
+    finally:
+        db.close()
+
+
+@app.put("/api/users/me/profile")
+def update_profile(request: ProfileUpdate, user_id: int = Depends(current_user)):
+    if request.birthday and request.birthday > date.today():
+        raise HTTPException(status_code=422, detail="生日不能晚于今天")
+    if request.avatar:
+        prefix = "data:image/jpeg;base64,"
+        try:
+            if not request.avatar.startswith(prefix):
+                raise ValueError
+            image = base64.b64decode(request.avatar[len(prefix):], validate=True)
+            if len(image) > 64 * 1024 or not image.startswith(b"\xff\xd8\xff") or not image.endswith(b"\xff\xd9"):
+                raise ValueError
+        except (ValueError, binascii.Error):
+            raise HTTPException(status_code=422, detail="头像必须是 64 KiB 以内的 JPEG 图片")
+
+    data = encode_user_info(
+        birthday=request.birthday.isoformat() if request.birthday else "",
+        signature=request.signature,
+        display_name=request.display_name,
+        avatar=request.avatar,
+    )
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("UPDATE users SET user_info = %s WHERE user_id = %s", (data, user_id))
+            user = read_profile(cursor, user_id)
+        db.commit()
         return user
+    finally:
+        db.close()
+
+
+@app.get("/api/users/me/activity")
+def get_activity(user_id: int = Depends(current_user)):
+    db = connection()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute("SELECT CURRENT_DATE() AS today FROM users WHERE user_id = %s", (user_id,))
+            user = cursor.fetchone()
+            if not user:
+                raise HTTPException(status_code=401, detail="账号不存在，请重新登录")
+            end = user["today"]
+            start = end - timedelta(days=364)
+            cursor.execute(
+                """
+                SELECT DATE(created_at) AS date, COUNT(*) AS count
+                FROM submissions
+                WHERE user_id = %s AND created_at >= %s AND created_at < %s
+                GROUP BY DATE(created_at)
+                ORDER BY date
+                """,
+                (user_id, start, end + timedelta(days=1)),
+            )
+            days = cursor.fetchall()
+            cursor.execute(
+                """
+                SELECT COUNT(DISTINCT task_id) AS solved FROM submissions
+                WHERE user_id = %s AND status = 'SUCCESS' AND result = 'ACCEPTED'
+                """,
+                (user_id,),
+            )
+            solved = cursor.fetchone()["solved"]
+            cursor.execute(
+                """
+                SELECT t.task_id, t.task_name, recent.created_at
+                FROM (
+                    SELECT task_id, MAX(created_at) AS created_at FROM submissions
+                    WHERE user_id = %s AND status = 'SUCCESS' AND result = 'ACCEPTED'
+                    GROUP BY task_id
+                    ORDER BY MAX(created_at) DESC, task_id DESC
+                    LIMIT 5
+                ) AS recent
+                JOIN tasks AS t ON t.task_id = recent.task_id
+                ORDER BY recent.created_at DESC, t.task_id DESC
+                """,
+                (user_id,),
+            )
+            recent = cursor.fetchall()
+
+        longest = streak = 0
+        previous = None
+        for day in days:
+            current = day["date"]
+            streak = streak + 1 if previous == current - timedelta(days=1) else 1
+            longest = max(longest, streak)
+            previous = current
+        return {
+            "start": start,
+            "end": end,
+            "days": days,
+            "total": sum(day["count"] for day in days),
+            "active_days": len(days),
+            "longest_streak": longest,
+            "solved": solved,
+            "recent": recent,
+        }
     finally:
         db.close()
 

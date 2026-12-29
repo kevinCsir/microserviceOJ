@@ -6,6 +6,18 @@ const router = createRouter({
   routes: [
     { path: '/', redirect: '/problems' },
     {
+      path: '/profile',
+      name: 'profile',
+      meta: { requiresAuth: true },
+      component: () => import('../views/profile/ProfilePage.vue'),
+    },
+    {
+      path: '/profile/edit',
+      name: 'profile-edit',
+      meta: { requiresAuth: true },
+      component: () => import('../views/profile/EditProfilePage.vue'),
+    },
+    {
       path: '/problems',
       name: 'problems',
       component: () => import('../views/problems/ProblemListPage.vue'),

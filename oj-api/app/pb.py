@@ -44,8 +44,25 @@ def _read_fields(data: bytes) -> dict[int, bytes | int]:
     return fields
 
 
-def encode_user_info(birthday: str = "", signature: str = "") -> bytes:
-    return _varint(8) + _varint(1) + _field(2, birthday.encode()) + _field(3, signature.encode())
+def encode_user_info(
+    birthday: str = "", signature: str = "", display_name: str = "", avatar: str = ""
+) -> bytes:
+    return (
+        _varint(8) + _varint(1)
+        + _field(2, birthday.encode())
+        + _field(3, signature.encode())
+        + _field(4, display_name.encode())
+        + _field(5, avatar.encode())
+    )
+
+
+def decode_user_info(data: bytes | None) -> dict[str, str]:
+    fields = _read_fields(data or b"")
+    profile = {}
+    for number, name in ((2, "birthday"), (3, "signature"), (4, "display_name"), (5, "avatar")):
+        value = fields.get(number)
+        profile[name] = value.decode() if isinstance(value, bytes) else ""
+    return profile
 
 
 def encode_task_info(description: str, tests: list[dict]) -> bytes:

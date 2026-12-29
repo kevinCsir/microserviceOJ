@@ -12,6 +12,30 @@ export interface Account {
   user_id: number
   user_name: string
   is_admin: boolean
+  display_name: string
+  avatar: string
+}
+
+export interface ProfileFields {
+  display_name: string
+  signature: string
+  birthday: string
+  avatar: string
+}
+
+export interface Profile extends Account, ProfileFields {
+  created_at: string
+}
+
+export interface Activity {
+  start: string
+  end: string
+  days: { date: string; count: number }[]
+  total: number
+  active_days: number
+  longest_streak: number
+  solved: number
+  recent: Pick<Problem, 'task_id' | 'task_name' | 'created_at'>[]
 }
 
 export interface AdminProblem {
@@ -67,6 +91,14 @@ interface SubmissionList {
   page_size: number
 }
 
+interface SubmissionFilters {
+  user_id?: number
+  task_id?: number
+  status?: Submission['status']
+  result?: string
+  page_size?: number
+}
+
 function sessionHeaders() {
   const { token } = useAuthStore()
   return token ? { Authorization: `Bearer ${token}` } : {}
@@ -109,6 +141,25 @@ export const getAccount = (signal: AbortSignal) =>
     .get<Account>('/auth/me', { headers: sessionHeaders(), signal })
     .then(({ data }) => data)
 
+export const getProfile = (signal: AbortSignal) =>
+  api
+    .get<Profile>('/users/me/profile', { headers: sessionHeaders(), signal })
+    .then(({ data }) => data)
+
+export const saveProfile = (profile: ProfileFields, signal: AbortSignal) =>
+  api
+    .put<Profile>(
+      '/users/me/profile',
+      { ...profile, birthday: profile.birthday || null },
+      { headers: sessionHeaders(), signal },
+    )
+    .then(({ data }) => data)
+
+export const getActivity = (signal: AbortSignal) =>
+  api
+    .get<Activity>('/users/me/activity', { headers: sessionHeaders(), signal })
+    .then(({ data }) => data)
+
 export const listAdminProblems = (signal: AbortSignal) =>
   api
     .get<AdminProblem[]>('/admin/tasks', { headers: sessionHeaders(), signal })
@@ -143,11 +194,15 @@ export const getProblem = (id: string, signal: AbortSignal) =>
     .get<ProblemDetail>(`/tasks/${encodeURIComponent(id)}`, { signal })
     .then(({ data }) => data)
 
-export const listSubmissions = (page: number, signal: AbortSignal) =>
+export const listSubmissions = (
+  page: number,
+  signal: AbortSignal,
+  filters?: SubmissionFilters,
+) =>
   api
     .get<SubmissionList>('/submissions', {
       headers: sessionHeaders(),
-      params: { page },
+      params: { ...filters, page },
       signal,
     })
     .then(({ data }) => data)

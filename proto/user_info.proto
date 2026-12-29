@@ -3,4 +3,6 @@ message UserInfo {
   uint32 version = 1;
   string birthday = 2;
   string signature = 3;
+  string display_name = 4;
+  string avatar = 5;
 }

@@ -3,10 +3,12 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { errorMessage, listAdminProblems, type AdminProblem } from '../api/oj'
 
 const problems = ref<AdminProblem[]>([])
-const contestId = ref<number | ''>('')
+const contestName = ref('')
 const filtered = computed(() =>
   problems.value.filter(
-    (p) => contestId.value === '' || p.contest_id === contestId.value,
+    (p) =>
+      !contestName.value ||
+      p.contest_name?.toLowerCase().includes(contestName.value.toLowerCase()),
   ),
 )
 const loading = ref(true)
@@ -49,13 +51,12 @@ onUnmounted(() => requests.abort())
         >
       </div>
     </div>
-    <div class="contest-controls">
+    <div class="search-box">
       <input
-        type="number"
-        min="1"
-        v-model.number="contestId"
-        placeholder="按比赛 ID"
-        aria-label="按比赛 ID 筛选"
+        type="search"
+        v-model.trim="contestName"
+        placeholder="按比赛名称筛选"
+        aria-label="按比赛名称筛选"
       />
     </div>
     <p v-if="loading" role="status">正在加载题目…</p>
@@ -73,7 +74,7 @@ onUnmounted(() => requests.abort())
             <th scope="col">题号</th>
             <th scope="col">题目名称</th>
             <th>难度</th>
-            <th>比赛 ID</th>
+            <th>所属比赛</th>
             <th scope="col">提交人数</th>
             <th scope="col">总提交次数</th>
             <th scope="col">通过次数</th>
@@ -98,8 +99,8 @@ onUnmounted(() => requests.abort())
             <td>
               <RouterLink
                 v-if="problem.contest_id"
-                :to="'/contests/' + problem.contest_id"
-                >{{ problem.contest_id }}</RouterLink><span v-else>—</span>
+                :to="'/admin/contests/' + problem.contest_id + '/edit'"
+                >{{ problem.contest_name }}</RouterLink><span v-else>—</span>
             </td>
             <td>{{ problem.submitter_count }}</td>
             <td>{{ problem.submission_count }}</td>

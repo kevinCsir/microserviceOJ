@@ -38,12 +38,10 @@ export interface Activity {
   recent: Pick<Problem, 'task_id' | 'task_name' | 'created_at'>[]
 }
 
-interface TaskFields {
+export interface AdminProblem {
   difficulty: number | null
   contest_id: number | null
-}
-
-export interface AdminProblem extends TaskFields {
+  contest_name: string | null
   task_id: number
   task_name: string
   submitter_count: number
@@ -53,13 +51,15 @@ export interface AdminProblem extends TaskFields {
   judged_count: number
 }
 
-export interface NewProblem extends TaskFields {
+export interface NewProblem {
+  difficulty: number | null
   task_name: string
   description: string
   tests: { input: string; output: string }[]
 }
 
 export interface AdminProblemDetail extends NewProblem {
+  contest_id: number | null
   task_id: number
 }
 

@@ -45,28 +45,6 @@ def lock_contest(cursor, contest_id):
     return decode_contest_info(row["contest_info"])
 
 
-def bind_task(cursor, task_id, old_id, new_id):
-    """Task editor: lock contests in ID order before touching the task row."""
-    for cid in sorted({old_id, new_id} - {None}):
-        description, ids = lock_contest(cursor, cid)
-        if cid == old_id:
-            if task_id not in ids:
-                raise HTTPException(409, "题目归属已变化，请刷新后重试")
-            ids.remove(task_id)
-        else:
-            ids.append(task_id)
-        cursor.execute(
-            "UPDATE contests SET contest_info=%s WHERE contest_id=%s",
-            (encode_contest_info(description, ids), cid),
-        )
-    cursor.execute(
-        "UPDATE tasks SET contest_id=%s WHERE task_id=%s AND contest_id <=> %s",
-        (new_id, task_id, old_id),
-    )
-    if cursor.rowcount != 1:
-        raise HTTPException(409, "题目归属已变化，请刷新后重试")
-
-
 def save_contest(request, contest_id=None):
     start, end = [
         dt.astimezone(timezone.utc).replace(tzinfo=None, microsecond=0)

@@ -23,7 +23,6 @@ const loadingSource = ref(Boolean(sourceId))
 const sourceError = ref('')
 const title = ref('')
 const difficulty = ref<number | ''>('')
-const contestId = ref<number | ''>('')
 const description = ref('')
 const tests = ref([{ id: 0, input: '', output: '' }])
 const preview = ref(false)
@@ -48,7 +47,6 @@ async function loadSource() {
     if (!requests.signal.aborted) {
       title.value = problem.task_name
       difficulty.value = problem.difficulty ?? ''
-      contestId.value = problem.contest_id ?? ''
       description.value = problem.description
       tests.value = problem.tests.map((test, index) => ({
         id: index,
@@ -161,7 +159,6 @@ async function save() {
     const body = {
       task_name: taskName,
       difficulty: difficulty.value === '' ? null : difficulty.value,
-      contest_id: contestId.value === '' ? null : contestId.value,
       description: taskDescription,
       tests: tests.value.map(({ input, output }) => ({ input, output })),
     }
@@ -208,6 +205,9 @@ onUnmounted(() => {
         <section class="panel">
           <h2 class="panel-bar">题目信息</h2>
           <div class="panel-body task-fields">
+            <small v-if="!editingId" class="muted"
+              >新题默认公开。请在「比赛管理」中添加或移除赛题。</small
+            >
             <div class="contest-controls">
               <label class="form-field"
                 >难度（可选）<input
@@ -215,14 +215,6 @@ onUnmounted(() => {
                   type="number"
                   step="1"
                   placeholder="未评级"
-              /></label>
-              <label class="form-field"
-                >比赛 ID（可选）<input
-                  v-model.number="contestId"
-                  type="number"
-                  min="1"
-                  step="1"
-                  placeholder="公开题目"
               /></label>
             </div>
             <div class="form-field">

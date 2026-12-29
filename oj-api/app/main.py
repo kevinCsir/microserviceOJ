@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import QUEUE_NAME, RABBITMQ_URL
-from .contests import TASK_ACCESS, Id, bind_task, router
+from .contests import TASK_ACCESS, Id, router
 from .database import connection
 from .pb import (
     decode_record_info,
@@ -58,11 +58,12 @@ class ProfileUpdate(BaseModel):
 
 
 class TaskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     task_name: str = Field(min_length=1, max_length=128)
     description: str
     tests: list[dict]
     difficulty: int | None = Field(None, strict=True, ge=-2147483648, le=2147483647)
-    contest_id: Id | None = None
 
 
 class SubmissionRequest(BaseModel):
@@ -309,7 +310,7 @@ def list_admin_tasks(contest_id: Id | None = None, _: int = Depends(require_admi
     try:
         with db.cursor() as cursor:
             cursor.execute("""
-                SELECT t.task_id, t.task_name, t.difficulty, t.contest_id,
+                SELECT t.task_id, t.task_name, t.difficulty, t.contest_id, c.contest_name,
                        COUNT(DISTINCT s.user_id) AS submitter_count,
                        COUNT(s.record_id) AS submission_count,
                        COUNT(DISTINCT CASE WHEN s.status = 'SUCCESS' AND s.result = 'ACCEPTED'
@@ -319,9 +320,10 @@ def list_admin_tasks(contest_id: Id | None = None, _: int = Depends(require_admi
                        COUNT(CASE WHEN s.status = 'SUCCESS' AND s.result <> 'SYSTEM_ERROR' THEN 1 END)
                            AS judged_count
                 FROM tasks AS t
+                LEFT JOIN contests AS c ON c.contest_id = t.contest_id
                 LEFT JOIN submissions AS s ON s.task_id = t.task_id
                 WHERE %s IS NULL OR t.contest_id = %s
-                GROUP BY t.task_id, t.task_name, t.difficulty, t.contest_id
+                GROUP BY t.task_id, t.task_name, t.difficulty, t.contest_id, c.contest_name
                 ORDER BY t.task_id
             """, (contest_id, contest_id))
             return cursor.fetchall()
@@ -356,8 +358,6 @@ def create_task(request: TaskRequest, _: int = Depends(require_admin)):
                 (request.task_name, encode_task_info(request.description, request.tests), request.difficulty),
             )
             task_id = cursor.lastrowid
-            if request.contest_id is not None:
-                bind_task(cursor, task_id, None, request.contest_id)
         db.commit()
         return {"task_id": task_id, "task_name": request.task_name}
     finally:
@@ -371,12 +371,9 @@ def update_task(task_id: int, request: TaskRequest, _: int = Depends(require_adm
     db = connection()
     try:
         with db.cursor() as cursor:
-            cursor.execute("SELECT contest_id FROM tasks WHERE task_id = %s", (task_id,))
-            task = cursor.fetchone()
-            if not task:
+            cursor.execute("SELECT task_id FROM tasks WHERE task_id = %s FOR UPDATE", (task_id,))
+            if not cursor.fetchone():
                 raise HTTPException(404, "题目不存在")
-            if "contest_id" in request.model_fields_set and task["contest_id"] != request.contest_id:
-                bind_task(cursor, task_id, task["contest_id"], request.contest_id)
             cursor.execute(
                 """UPDATE tasks SET task_name=%s, task_info=%s, difficulty=IF(%s, %s, difficulty)
                    WHERE task_id=%s""",

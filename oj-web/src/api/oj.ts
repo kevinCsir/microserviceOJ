@@ -170,7 +170,10 @@ export const getActivity = (signal: AbortSignal) =>
 
 export const listAdminProblems = (signal: AbortSignal) =>
   api
-    .get<AdminProblem[]>('/admin/tasks', { headers: sessionHeaders(), signal })
+    .get<AdminProblem[]>('/admin/tasks', {
+      headers: { ...sessionHeaders(), 'Cache-Control': 'no-cache' },
+      signal,
+    })
     .then(({ data }) => data)
 
 export const createProblem = (body: NewProblem, signal: AbortSignal) =>
@@ -179,23 +182,32 @@ export const createProblem = (body: NewProblem, signal: AbortSignal) =>
 export const getAdminProblem = (id: string | number, signal: AbortSignal) =>
   api
     .get<AdminProblemDetail>(`/admin/tasks/${encodeURIComponent(id)}`, {
-      headers: sessionHeaders(),
+      headers: { ...sessionHeaders(), 'Cache-Control': 'no-cache' },
       signal,
     })
     .then(({ data }) => data)
 
 export const updateProblem = (
   id: string | number,
-  body: NewProblem,
+  body: Omit<NewProblem, 'difficulty'> &
+    Partial<Pick<NewProblem, 'difficulty'>>,
   signal: AbortSignal,
 ) =>
-  api.put(`/admin/tasks/${encodeURIComponent(id)}`, body, {
-    headers: sessionHeaders(),
-    signal,
-  })
+  api
+    .put<{ difficulty?: number | null }>(
+      `/admin/tasks/${encodeURIComponent(id)}`,
+      body,
+      { headers: sessionHeaders(), signal },
+    )
+    .then(({ data }) => data)
 
 export const listProblems = (signal?: AbortSignal) =>
-  api.get<Problem[]>('/tasks', { signal }).then(({ data }) => data)
+  api
+    .get<Problem[]>('/tasks', {
+      headers: { 'Cache-Control': 'no-cache' },
+      signal,
+    })
+    .then(({ data }) => data)
 
 export const getProblem = (id: string, signal: AbortSignal) =>
   api

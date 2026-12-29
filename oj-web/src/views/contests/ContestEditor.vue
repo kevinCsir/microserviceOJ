@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { difficultyLabel } from '../../utils/difficulty'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -199,7 +200,8 @@ async function save() {
               @click="selected.push(t.task_id)"
             >
               <span>#{{ t.task_id }} {{ t.task_name }}</span
-              ><small class="muted">{{ t.difficulty ?? '—' }}</small> ＋ 添加
+              ><small class="muted">{{ difficultyLabel(t.difficulty) }}</small>
+              ＋ 添加
             </button>
             <p v-if="!available.length" class="muted">没有可添加的题目</p>
           </div>

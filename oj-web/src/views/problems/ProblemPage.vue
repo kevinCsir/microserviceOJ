@@ -10,6 +10,8 @@ import {
 import { useAuthStore } from '../../stores/auth'
 import ProblemDescription from '../../components/ProblemDescription.vue'
 
+import DifficultyStars from '../../components/DifficultyStars.vue'
+
 const CodeEditor = defineAsyncComponent(
   () => import('../../components/CodeEditor.vue'),
 )
@@ -73,7 +75,12 @@ async function submit() {
       controller.signal,
     )
     if (!controller.signal.aborted && auth.token) {
-      await router.push({ name: 'submission', params: { id: record_id } })
+      const contest = problem.value?.contest_id
+      await router.push({
+        name: 'submission',
+        params: { id: record_id },
+        query: contest ? { from: 'contest', contest } : { from: 'problems' },
+      })
     }
   } catch (cause) {
     if (!controller.signal.aborted && auth.token)
@@ -102,7 +109,9 @@ async function submit() {
         <div class="panel-bar">题目描述</div>
         <div class="panel-body">
           <h1>{{ problem.task_id }}. {{ problem.task_name }}</h1>
-          <p class="muted">难度 {{ problem.difficulty ?? '—' }}</p>
+          <p class="muted">
+            难度 <DifficultyStars :value="problem.difficulty" />
+          </p>
           <ProblemDescription :description="problem.description" />
         </div>
       </section>

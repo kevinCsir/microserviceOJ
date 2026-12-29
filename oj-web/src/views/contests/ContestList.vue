@@ -10,6 +10,7 @@ import {
   type ContestStatus,
 } from '../../api/oj'
 import { useAuthStore } from '../../stores/auth'
+import AdminManagementNav from '../../components/AdminManagementNav.vue'
 import { displayTime } from './format'
 
 const admin = Boolean(useRoute().meta.requiresAdmin)
@@ -65,12 +66,13 @@ watch(
 </script>
 <template>
   <main class="page-shell">
-    <RouterLink v-if="admin" to="/admin" class="back-link"
-      >‹ 题目管理</RouterLink
-    >
     <div class="page-heading">
-      <h1>{{ admin ? '比赛管理' : '比赛' }}</h1>
-      <RouterLink v-if="admin" class="primary-button" to="/admin/contests/new"
+      <AdminManagementNav v-if="admin" />
+      <h1 v-else>比赛</h1>
+      <RouterLink
+        v-if="admin"
+        class="primary-button"
+        :to="{ name: 'contest-create' }"
         >创建比赛</RouterLink
       >
       <RouterLink

@@ -14,6 +14,7 @@ import {
   localImageMaxBytes,
   localImageTypes,
 } from '../utils/description'
+import { difficultyLevels, getDifficultyLevel } from '../utils/difficulty'
 
 const route = useRoute()
 const router = useRouter()
@@ -22,7 +23,8 @@ const sourceId = editingId
 const loadingSource = ref(Boolean(sourceId))
 const sourceError = ref('')
 const title = ref('')
-const difficulty = ref<number | ''>('')
+const difficulty = ref<number | null | 'legacy'>(null)
+const legacyDifficulty = ref<number>()
 const description = ref('')
 const tests = ref([{ id: 0, input: '', output: '' }])
 const preview = ref(false)
@@ -46,7 +48,13 @@ async function loadSource() {
     const problem = await getAdminProblem(sourceId, requests.signal)
     if (!requests.signal.aborted) {
       title.value = problem.task_name
-      difficulty.value = problem.difficulty ?? ''
+      const currentDifficulty = problem.difficulty
+      legacyDifficulty.value =
+        currentDifficulty !== null && !getDifficultyLevel(currentDifficulty)
+          ? currentDifficulty
+          : undefined
+      difficulty.value =
+        legacyDifficulty.value === undefined ? currentDifficulty : 'legacy'
       description.value = problem.description
       tests.value = problem.tests.map((test, index) => ({
         id: index,
@@ -158,12 +166,37 @@ async function save() {
   try {
     const body = {
       task_name: taskName,
-      difficulty: difficulty.value === '' ? null : difficulty.value,
       description: taskDescription,
       tests: tests.value.map(({ input, output }) => ({ input, output })),
     }
-    if (editingId) await updateProblem(editingId, body, requests.signal)
-    else await createProblem(body, requests.signal)
+    if (editingId) {
+      const selectedDifficulty = difficulty.value
+      const saved = await updateProblem(
+        editingId,
+        selectedDifficulty === 'legacy'
+          ? body
+          : { ...body, difficulty: selectedDifficulty },
+        requests.signal,
+      )
+      if (selectedDifficulty !== 'legacy' && !requests.signal.aborted) {
+        const savedDifficulty =
+          saved?.difficulty === undefined
+            ? (await getAdminProblem(editingId, requests.signal)).difficulty
+            : saved.difficulty
+        if (savedDifficulty !== selectedDifficulty) {
+          formError.value = '服务端尚未保存选中的难度，请检查 API 版本后重试'
+          return
+        }
+      }
+    } else {
+      await createProblem(
+        {
+          ...body,
+          difficulty: difficulty.value === 'legacy' ? null : difficulty.value,
+        },
+        requests.signal,
+      )
+    }
     if (!requests.signal.aborted) await router.replace({ name: 'admin' })
   } catch (cause) {
     if (!requests.signal.aborted) formError.value = errorMessage(cause)
@@ -209,13 +242,22 @@ onUnmounted(() => {
               >新题默认公开。请在「比赛管理」中添加或移除赛题。</small
             >
             <div class="contest-controls">
-              <label class="form-field"
-                >难度（可选）<input
-                  v-model.number="difficulty"
-                  type="number"
-                  step="1"
-                  placeholder="未评级"
-              /></label>
+              <label class="form-field">
+                难度（可选）
+                <select v-model="difficulty">
+                  <option :value="null">未定级</option>
+                  <option v-if="legacyDifficulty !== undefined" value="legacy">
+                    旧难度待更新（{{ legacyDifficulty }}）
+                  </option>
+                  <option
+                    v-for="level in difficultyLevels"
+                    :key="level.value"
+                    :value="level.value"
+                  >
+                    {{ level.label }}
+                  </option>
+                </select>
+              </label>
             </div>
             <div class="form-field">
               <label for="task-title">题目名称</label>

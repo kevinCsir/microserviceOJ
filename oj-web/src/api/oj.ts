@@ -260,7 +260,13 @@ export const statusLabels = {
   ENDED: '已结束',
 }
 export type ContestStatus = keyof typeof statusLabels
+interface ScoreRule {
+  score_mode: 'ACM'
+  penalty_minutes: number
+  penalize_compile_error: boolean
+}
 interface ContestFields {
+  score_rule: ScoreRule
   contest_name: string
   description: string
   start_time: string
@@ -308,7 +314,7 @@ export const getContest = (id: number, signal: AbortSignal) =>
 
 export const getAdminContest = (id: number, signal: AbortSignal) =>
   api
-    .get<ContestInput>(`/admin/contests/${id}`, {
+    .get<ContestInput & Contest>(`/admin/contests/${id}`, {
       headers: sessionHeaders(),
       signal,
     })
@@ -335,3 +341,86 @@ export const registerContest = (id: number, signal: AbortSignal) =>
     {},
     { headers: sessionHeaders(), signal },
   )
+
+export interface ContestTaskProgress extends Pick<
+  Submission,
+  'record_id' | 'status' | 'result'
+> {
+  submitted: number
+  accepted: number
+  judged: number
+  pending: number
+}
+
+export interface ScoreCell {
+  label: string
+  accepted: boolean
+  accepted_minutes: number | null
+  wrong_count: number
+  penalty: number
+  first_blood: boolean
+  pending: boolean
+}
+export interface Standing {
+  user_id: number
+  user_name: string
+  display_name: string
+  rank: number
+  solved_count: number
+  penalty: number
+  task_results: ScoreCell[]
+}
+export interface PersonalScore extends Standing {
+  task_count: number
+  participant_count: number
+  is_final: boolean
+  progress: Record<number, ContestTaskProgress>
+}
+export interface Ranking extends ScoreRule {
+  status: ContestStatus
+  is_final: boolean
+  pending_count: number
+  participant_count: number
+  tasks: { label: string; accepted_count: number; attempted_count: number }[]
+  items: Standing[]
+  total: number
+  me: Standing | null
+}
+export interface MyContestSubmissions {
+  items: (Pick<Submission, 'record_id' | 'result' | 'status' | 'created_at'> & {
+    label: string
+  })[]
+  total: number
+}
+export const getPersonalScore = (id: number, signal: AbortSignal) =>
+  api
+    .get<PersonalScore>(`/contests/${id}/me`, {
+      headers: sessionHeaders(),
+      signal,
+    })
+    .then(({ data }) => data)
+export const getRanking = (
+  id: number,
+  page: number,
+  keyword: string,
+  signal: AbortSignal,
+) =>
+  api
+    .get<Ranking>(`/contests/${id}/ranking`, {
+      headers: sessionHeaders(),
+      params: { page, keyword },
+      signal,
+    })
+    .then(({ data }) => data)
+export const getContestSubmissions = (
+  id: number,
+  page: number,
+  signal: AbortSignal,
+) =>
+  api
+    .get<MyContestSubmissions>(`/contests/${id}/submissions`, {
+      headers: sessionHeaders(),
+      params: { page },
+      signal,
+    })
+    .then(({ data }) => data)

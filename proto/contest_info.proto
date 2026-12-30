@@ -4,4 +4,12 @@ message ContestInfo {
   uint32 version = 1;
   string description = 2;
   repeated int64 task_ids = 3;
+  ContestScoreRule score_rule = 4;
+}
+
+message ContestScoreRule {
+  enum ScoreMode { ACM = 0; }
+  ScoreMode score_mode = 1;
+  optional uint32 penalty_minutes = 2;
+  bool penalize_compile_error = 3;
 }

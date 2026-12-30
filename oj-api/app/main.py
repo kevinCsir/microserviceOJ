@@ -20,6 +20,7 @@ from .pb import (
     encode_task_info,
     encode_user_info,
 )
+from .scoreboard import router as scoreboard_router
 from .security import (
     create_token,
     current_user,
@@ -33,6 +34,7 @@ BASE_DIR = Path(__file__).parent
 WEB_DIR = BASE_DIR / "web"
 app = FastAPI(title="Microservice OJ API")
 app.include_router(router)
+app.include_router(scoreboard_router)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 if WEB_DIR.is_dir():
     app.mount("/assets", StaticFiles(directory=WEB_DIR / "assets"), name="web-assets")

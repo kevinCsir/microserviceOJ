@@ -17,6 +17,11 @@ const route = useRoute()
 const router = useRouter()
 const id = route.params.id ? Number(route.params.id) : undefined
 const form = ref<ContestInput>({
+  score_rule: {
+    score_mode: 'ACM',
+    penalty_minutes: 20,
+    penalize_compile_error: false,
+  },
   contest_name: '',
   description: '',
   task_ids: [],
@@ -37,6 +42,9 @@ const available = computed(() =>
         .includes(query.value.trim().toLowerCase()),
   ),
 )
+const locked = ref(false)
+const ended = ref(false)
+const initialEnd = ref('')
 const loading = ref(true)
 const saving = ref(false)
 const error = ref('')
@@ -50,7 +58,11 @@ onMounted(async () => {
     problems.value = await listAdminProblems(signal)
     if (id) {
       const data = await getAdminContest(id, signal)
+      locked.value = data.status !== 'UPCOMING'
+      ended.value = data.status === 'ENDED'
+      initialEnd.value = localInput(data.end_time)
       form.value = {
+        score_rule: data.score_rule,
         contest_name: data.contest_name,
         description: data.description,
         task_ids: data.task_ids,
@@ -117,6 +129,7 @@ async function save() {
             <label class="form-field"
               >开始时间<input
                 v-model="form.start_time"
+                :disabled="locked"
                 type="datetime-local"
                 step="1"
                 required
@@ -124,12 +137,32 @@ async function save() {
             <label class="form-field"
               >结束时间<input
                 v-model="form.end_time"
+                :disabled="ended"
+                :min="locked ? initialEnd : undefined"
                 type="datetime-local"
                 step="1"
                 required
             /></label>
           </div>
           <p class="muted">按本地时间填写，比赛结束前均可报名。</p>
+          <fieldset :disabled="locked">
+            <legend>ACM 计分</legend>
+            <label class="form-field"
+              >每次错误罚时（分钟）<input
+                v-model.number="form.score_rule.penalty_minutes"
+                type="number"
+                min="0"
+                step="1"
+                required
+            /></label>
+            <label
+              ><input
+                type="checkbox"
+                v-model="form.score_rule.penalize_compile_error"
+              />
+              编译错误计罚</label
+            >
+          </fieldset>
           <div class="page-heading">
             <label for="description">比赛描述 · Markdown</label
             ><button
@@ -151,7 +184,10 @@ async function save() {
         </section>
         <section>
           <strong>比赛题目 · {{ selected.length }}</strong>
-          <p class="muted">
+          <p v-if="locked" class="muted">
+            开赛后题单、开始时间和计分规则已锁定。
+          </p>
+          <p v-else class="muted">
             按下方顺序展示。保存后，移出比赛的题目将在题库公开。
           </p>
           <ol>
@@ -159,6 +195,7 @@ async function save() {
               <div class="row">
                 <span>#{{ tid }} {{ byId.get(tid)?.task_name }}</span>
                 <button
+                  v-if="!locked"
                   type="button"
                   class="text-button"
                   :disabled="!i"
@@ -167,6 +204,7 @@ async function save() {
                   上移
                 </button>
                 <button
+                  v-if="!locked"
                   type="button"
                   class="text-button"
                   :disabled="i === selected.length - 1"
@@ -175,6 +213,7 @@ async function save() {
                   下移
                 </button>
                 <button
+                  v-if="!locked"
                   type="button"
                   class="text-button"
                   @click="selected.splice(i, 1)"
@@ -185,13 +224,14 @@ async function save() {
             </li>
           </ol>
           <input
+            v-if="!locked"
             v-model="query"
             type="search"
             aria-label="搜索可添加的题目"
             placeholder="搜索可添加的题号或名称"
             @keydown.enter.prevent
           />
-          <div class="options">
+          <div v-if="!locked" class="options">
             <button
               v-for="t in available"
               :key="t.task_id"
@@ -218,6 +258,18 @@ async function save() {
   </main>
 </template>
 <style scoped>
+fieldset {
+  border: 1px solid var(--line);
+  padding: 14px;
+  border-radius: 8px;
+  display: grid;
+  gap: 12px;
+  font-size: 14px;
+}
+fieldset input[type='checkbox'] {
+  width: auto;
+}
+
 .columns {
   display: grid;
   grid-template-columns: 1.1fr 1fr;

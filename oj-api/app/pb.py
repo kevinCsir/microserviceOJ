@@ -89,12 +89,19 @@ def decode_record_info(data: bytes) -> list[dict]:
     return json.loads(zlib.decompress(compressed).decode()) if compressed else []
 
 
-def encode_contest_info(description: str, task_ids: list[int]) -> bytes:
+def encode_contest_info(description: str, task_ids: list[int], rule: dict) -> bytes:
     packed = b"".join(_varint(task_id) for task_id in task_ids)
-    return _varint(8) + _varint(1) + _field(2, description.encode()) + _field(3, packed)
+    score = (
+        _varint(16) + _varint(rule["penalty_minutes"])
+        + _varint(24) + _varint(int(rule["penalize_compile_error"]))
+    )
+    return (
+        _varint(8) + _varint(1) + _field(2, description.encode())
+        + _field(3, packed) + _field(4, score)
+    )
 
 
-def decode_contest_info(data: bytes) -> tuple[str, list[int]]:
+def decode_contest_info(data: bytes) -> tuple[str, list[int], dict]:
     fields = _read_fields(data)
     packed = fields.get(3, b"")
     task_ids = []
@@ -102,4 +109,9 @@ def decode_contest_info(data: bytes) -> tuple[str, list[int]]:
     while position < len(packed):
         task_id, position = _read_varint(packed, position)
         task_ids.append(task_id)
-    return fields.get(2, b"").decode(), task_ids
+    score = _read_fields(fields.get(4, b""))
+    return fields.get(2, b"").decode(), task_ids, {
+        "score_mode": "ACM",
+        "penalty_minutes": score.get(2, 20),
+        "penalize_compile_error": bool(score.get(3, 0)),
+    }

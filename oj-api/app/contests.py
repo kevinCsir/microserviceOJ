@@ -24,7 +24,14 @@ TASK_ACCESS = f"""(t.contest_id IS NULL
                WHERE c.contest_id=t.contest_id AND u.user_id=%s AND {WINDOWS["RUNNING"]}))"""
 
 
+class ScoreRule(BaseModel):
+    score_mode: Literal["ACM"] = "ACM"
+    penalty_minutes: int = Field(default=20, ge=0, le=4294967295, strict=True)
+    penalize_compile_error: bool = False
+
+
 class ContestRequest(BaseModel):
+    score_rule: ScoreRule | None = None
     contest_name: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
     ]
@@ -36,13 +43,13 @@ class ContestRequest(BaseModel):
 
 def lock_contest(cursor, contest_id):
     cursor.execute(
-        "SELECT contest_info FROM contests WHERE contest_id=%s FOR UPDATE",
+        "SELECT contest_info,start_time,end_time,UTC_TIMESTAMP() AS now_utc FROM contests WHERE contest_id=%s FOR UPDATE",
         (contest_id,),
     )
     row = cursor.fetchone()
     if not row:
         raise HTTPException(404, "比赛不存在")
-    return decode_contest_info(row["contest_info"])
+    return row
 
 
 def save_contest(request, contest_id=None):
@@ -55,14 +62,32 @@ def save_contest(request, contest_id=None):
     ids = request.task_ids
     if len(ids) != len(set(ids)):
         raise HTTPException(422, "比赛题目不能重复")
-    values = (
-        request.contest_name,
-        start,
-        end,
-        encode_contest_info(request.description, ids),
-    )
     with connection() as db, db.cursor() as cursor:
         previous_ids = []
+        rule = (request.score_rule or ScoreRule()).model_dump()
+        if contest_id is not None:
+            current = lock_contest(cursor, contest_id)
+            _, previous_ids, old_rule = decode_contest_info(current["contest_info"])
+            if request.score_rule is None:
+                rule = old_rule
+            if current["now_utc"] >= current["start_time"]:
+                if (
+                    start != current["start_time"]
+                    or ids != previous_ids
+                    or rule != old_rule
+                ):
+                    raise HTTPException(409, "开赛后不能修改题单、开始时间或计分规则")
+                if end != current["end_time"] and (
+                    current["now_utc"] >= current["end_time"]
+                    or end < current["end_time"]
+                ):
+                    raise HTTPException(409, "仅进行中的比赛可以延长结束时间")
+        values = (
+            request.contest_name,
+            start,
+            end,
+            encode_contest_info(request.description, ids, rule),
+        )
         if contest_id is None:
             cursor.execute(
                 "INSERT INTO contests (contest_name,start_time,end_time,contest_info) VALUES (%s,%s,%s,%s)",
@@ -70,7 +95,6 @@ def save_contest(request, contest_id=None):
             )
             contest_id = cursor.lastrowid
         else:
-            _, previous_ids = lock_contest(cursor, contest_id)
             cursor.execute(
                 "UPDATE contests SET contest_name=%s,start_time=%s,end_time=%s,contest_info=%s WHERE contest_id=%s",
                 (*values, contest_id),
@@ -94,7 +118,8 @@ def save_contest(request, contest_id=None):
         added = sorted(set(ids) - set(previous_ids))
         if added:
             cursor.execute(
-                "UPDATE tasks SET contest_id=%s WHERE task_id IN %s", (contest_id, added)
+                "UPDATE tasks SET contest_id=%s WHERE task_id IN %s",
+                (contest_id, added),
             )
         db.commit()
     return {"contest_id": contest_id}
@@ -124,7 +149,9 @@ def unpack(row):
     row["registered"] = bool(row["registered"])
     for key in ("start_time", "end_time", "server_time"):
         row[key] = row[key].replace(tzinfo=timezone.utc)
-    row["description"], ids = decode_contest_info(row.pop("contest_info"))
+    row["description"], ids, row["score_rule"] = decode_contest_info(
+        row.pop("contest_info")
+    )
     row["task_count"] = len(ids)
     return ids
 

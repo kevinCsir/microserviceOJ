@@ -116,7 +116,11 @@ onUnmounted(() => {
     <RouterLink
       v-else-if="route.query.from === 'contest' && contestId"
       class="back-link"
-      :to="{ name: 'contest', params: { id: contestId } }"
+      :to="{
+        name: 'contest',
+        params: { id: contestId },
+        query: route.query.tab === 'submissions' ? { tab: 'submissions' } : {},
+      }"
       >‹ 返回比赛</RouterLink
     >
     <RouterLink

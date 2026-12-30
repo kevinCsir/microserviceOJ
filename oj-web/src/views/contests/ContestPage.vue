@@ -8,24 +8,32 @@ import {
   statusLabels,
   type ContestDetail,
   getAccount,
+  getPersonalScore,
+  type PersonalScore,
+  type ContestTaskProgress,
 } from '../../api/oj'
 import { useAuthStore } from '../../stores/auth'
 import ProblemDescription from '../../components/ProblemDescription.vue'
 import DifficultyStars from '../../components/DifficultyStars.vue'
 import { displayTime } from './format'
-import { loadProgress, type ContestTaskProgress } from './progress'
+import ContestScoreboard from './ContestScoreboard.vue'
+import MySubmissions from './MySubmissions.vue'
 import { judgeLabel } from '../../utils/judge'
 
-const id = Number(useRoute().params.id)
+const route = useRoute()
+const id = Number(route.params.id)
+const tab = computed(() => route.query.tab)
+const mine = ref<PersonalScore>()
+
 const auth = useAuthStore()
 const contest = ref<ContestDetail>()
-const progress = ref(new Map<number, ContestTaskProgress>())
+
 const progressError = ref('')
 const tasks = computed(
   () =>
     contest.value?.tasks.map((task) => ({
       ...task,
-      progress: progress.value.get(task.task_id),
+      progress: mine.value?.progress[task.task_id],
     })) ?? [],
 )
 const saving = ref(false)
@@ -86,7 +94,7 @@ watch(
     error.value = ''
     if (token !== previous[0]) {
       contest.value = undefined
-      progress.value.clear()
+      mine.value = undefined
       progressError.value = ''
     }
     try {
@@ -99,23 +107,32 @@ watch(
       const boundary = Date.parse(
         data.status === 'UPCOMING' ? data.start_time : data.end_time,
       )
-      if (data.status === 'RUNNING' && data.registered && data.tasks.length) {
+      if (
+        data.status !== 'UPCOMING' &&
+        data.registered &&
+        !auth.account?.is_admin
+      ) {
         try {
           const account = auth.account ?? (await getAccount(signal))
-          const stats = await loadProgress(data, account.user_id, signal)
+          const stats = account.is_admin
+            ? undefined
+            : await getPersonalScore(id, signal)
           if (signal.aborted) return
-          progress.value = stats
+          mine.value = stats
           progressError.value = ''
         } catch {
           if (signal.aborted) return
           progressError.value = '暂时无法加载做题进度'
         }
       } else {
-        progress.value.clear()
+        mine.value = undefined
         progressError.value = ''
       }
       const pending = tasks.value.some((task) => task.progress?.pending)
-      const polling = pending || (data.registered && data.status === 'RUNNING')
+      const polling =
+        pending ||
+        (data.registered && data.status === 'RUNNING') ||
+        (data.status === 'ENDED' && mine.value?.is_final === false)
       if (polling || data.status !== 'ENDED') {
         timer = window.setTimeout(
           () => retry.value++,
@@ -189,106 +206,181 @@ async function join() {
           {{ saving ? '报名中…' : auth.token ? '报名比赛' : '登录后报名' }}
         </button>
       </div>
-      <ProblemDescription :description="contest.description" />
-      <div class="problem-list-heading">
-        <span>比赛题目 {{ contest.task_count }} 道</span>
-        <span
-          v-if="
-            contest.registered && contest.status === 'RUNNING' && !progressError
-          "
+      <nav class="tabs" aria-label="比赛页面">
+        <RouterLink :class="{ active: !tab }" :to="{ query: {} }"
+          >比赛详情</RouterLink
         >
-          比赛时段内已完成 {{ solved }} / {{ contest.task_count }} （{{
-            percent.format(
-              contest.task_count ? solved / contest.task_count : 0,
-            )
-          }}）
-        </span>
-        <strong v-if="contest.status !== 'UPCOMING'" class="countdown">
-          {{
-            secondsLeft > 0 && contest.status === 'RUNNING'
-              ? '距截止 ' + countdown
-              : '比赛已结束'
-          }}
-        </strong>
-      </div>
-      <p v-if="progressError" class="muted">{{ progressError }}</p>
-      <ul v-if="contest.tasks.length" class="problem-list">
-        <li v-for="(task, index) in tasks" :key="task.task_id">
-          <div class="contest-task">
-            <div class="task-title">
-              <span class="problem-id">{{ index + 1 }}.</span>
-              <RouterLink
-                v-if="canOpenTasks"
-                :to="{
-                  name: 'problem',
-                  params: { id: task.task_id },
-                }"
-              >
-                {{ task.task_name }}
-              </RouterLink>
-              <span v-else>{{ task.task_name }}</span>
-              <DifficultyStars :value="task.difficulty" />
-            </div>
-            <div
-              v-if="
-                contest.registered &&
-                contest.status === 'RUNNING' &&
-                !progressError
-              "
-              class="task-stats"
-            >
-              <span
-                class="task-status"
-                :class="{
-                  passed: task.progress?.accepted,
-                  pending: task.progress?.pending && !task.progress?.accepted,
-                  failed:
-                    task.progress &&
-                    !task.progress.accepted &&
-                    !task.progress.pending,
-                }"
-                >{{ progressLabel(task.progress) }}</span
-              >
-              <span v-if="task.progress" class="muted"
-                >已提交 {{ task.progress.submitted }} 次</span
-              >
-              <span
-                v-if="task.progress?.accepted && task.progress.judged"
-                class="muted"
-              >
-                通过率
-                {{
-                  percent.format(task.progress.accepted / task.progress.judged)
-                }}
-              </span>
-              <RouterLink
-                v-if="task.progress"
-                :to="{
-                  name: 'submission',
-                  params: { id: task.progress.record_id },
-                  query: { from: 'contest', contest: id },
-                }"
-                >查看提交 ›</RouterLink
-              >
-            </div>
-          </div>
-        </li>
-      </ul>
-      <p v-else class="muted">
-        {{
-          contest.status === 'ENDED'
-            ? '比赛已结束，题目已关闭。'
-            : contest.status === 'UPCOMING'
-              ? '开赛后，已报名用户可查看题目。'
-              : !contest.registered
-                ? '报名后可查看题目。'
-                : '暂无题目'
-        }}
+        <RouterLink
+          v-if="contest.status !== 'UPCOMING' || auth.account?.is_admin"
+          :class="{ active: tab === 'ranking' }"
+          :to="{ query: { tab: 'ranking' } }"
+          >排行榜</RouterLink
+        >
+        <RouterLink
+          v-if="
+            contest.registered &&
+            contest.status !== 'UPCOMING' &&
+            !auth.account?.is_admin
+          "
+          :class="{ active: tab === 'submissions' }"
+          :to="{ query: { tab: 'submissions' } }"
+          >我的提交</RouterLink
+        >
+      </nav>
+      <p class="rules">
+        ACM ·
+        通过题数越多，排名越高。同题数先比总罚时，再比最后通过时间。每道通过题计首次通过耗时，此前每次有效错误加
+        {{ contest.score_rule.penalty_minutes }} 分钟。编译错误{{
+          contest.score_rule.penalize_compile_error ? '计罚' : '不计罚'
+        }}。
       </p>
+      <ContestScoreboard
+        v-if="
+          tab === 'ranking' &&
+          (contest.status !== 'UPCOMING' || auth.account?.is_admin)
+        "
+        :id="id"
+        :status="contest.status"
+      />
+      <MySubmissions
+        v-else-if="
+          tab === 'submissions' &&
+          contest.registered &&
+          contest.status !== 'UPCOMING' &&
+          !auth.account?.is_admin
+        "
+        :id="id"
+        :key="auth.account?.user_id"
+      />
+      <template v-else>
+        <p v-if="mine" class="personal">
+          我的排名
+          <strong>#{{ mine.rank }} / {{ mine.participant_count }}</strong> ·
+          通过 {{ mine.solved_count }} / {{ mine.task_count }} 题 · 罚时
+          {{ mine.penalty }} 分钟
+        </p>
+        <ProblemDescription :description="contest.description" />
+        <div class="problem-list-heading">
+          <span>比赛题目 {{ contest.task_count }} 道</span>
+          <span v-if="mine && contest.status === 'RUNNING' && !progressError">
+            比赛时段内已完成 {{ solved }} / {{ contest.task_count }} （{{
+              percent.format(
+                contest.task_count ? solved / contest.task_count : 0,
+              )
+            }}）
+          </span>
+          <strong v-if="contest.status !== 'UPCOMING'" class="countdown">
+            {{
+              secondsLeft > 0 && contest.status === 'RUNNING'
+                ? '距截止 ' + countdown
+                : '比赛已结束'
+            }}
+          </strong>
+        </div>
+        <p v-if="progressError" class="muted">{{ progressError }}</p>
+        <ul v-if="contest.tasks.length" class="problem-list">
+          <li v-for="(task, index) in tasks" :key="task.task_id">
+            <div class="contest-task">
+              <div class="task-title">
+                <span class="problem-id"
+                  >{{ mine?.task_results[index]?.label ?? index + 1 }}.</span
+                >
+                <RouterLink
+                  v-if="canOpenTasks"
+                  :to="{
+                    name: 'problem',
+                    params: { id: task.task_id },
+                  }"
+                >
+                  {{ task.task_name }}
+                </RouterLink>
+                <span v-else>{{ task.task_name }}</span>
+                <DifficultyStars :value="task.difficulty" />
+              </div>
+              <div
+                v-if="mine && contest.status === 'RUNNING' && !progressError"
+                class="task-stats"
+              >
+                <span
+                  class="task-status"
+                  :class="{
+                    passed: task.progress?.accepted,
+                    pending: task.progress?.pending && !task.progress?.accepted,
+                    failed:
+                      task.progress &&
+                      !task.progress.accepted &&
+                      !task.progress.pending,
+                  }"
+                  >{{ progressLabel(task.progress) }}</span
+                >
+                <span v-if="task.progress" class="muted"
+                  >已提交 {{ task.progress.submitted }} 次</span
+                >
+                <span v-if="task.progress?.judged" class="muted">
+                  通过率
+                  {{
+                    percent.format(
+                      task.progress.accepted / task.progress.judged,
+                    )
+                  }}
+                </span>
+                <RouterLink
+                  v-if="task.progress"
+                  :to="{
+                    name: 'submission',
+                    params: { id: task.progress.record_id },
+                    query: { from: 'contest', contest: id },
+                  }"
+                  >查看提交 ›</RouterLink
+                >
+              </div>
+            </div>
+          </li>
+        </ul>
+        <p v-else class="muted">
+          {{
+            contest.status === 'ENDED'
+              ? '比赛已结束，题目已关闭。'
+              : contest.status === 'UPCOMING'
+                ? '开赛后，已报名用户可查看题目。'
+                : !contest.registered
+                  ? '报名后可查看题目。'
+                  : '暂无题目'
+          }}
+        </p>
+      </template>
     </template>
   </main>
 </template>
 <style scoped>
+.tabs {
+  display: flex;
+  gap: 24px;
+  border-bottom: 1px solid var(--line);
+}
+.tabs a {
+  padding: 10px 0;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+}
+.tabs a.active,
+.tabs a:hover {
+  border-color: var(--action);
+  color: var(--action);
+}
+.rules {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.8;
+  margin: 15px 0 22px;
+}
+.personal {
+  padding: 14px 16px;
+  background: #eff5ff;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
 h1 {
   overflow-wrap: anywhere;
 }

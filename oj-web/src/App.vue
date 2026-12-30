@@ -47,11 +47,12 @@ watch(
 <template>
   <header class="topbar">
     <div class="nav-shell">
-      <RouterLink class="brand" :to="{ name: 'problems' }">
+      <RouterLink class="brand" to="/">
         <span class="brand-mark" aria-hidden="true">&lt;/&gt;</span>
         Microservice OJ
       </RouterLink>
       <nav class="main-nav" aria-label="主导航">
+        <RouterLink to="/">首页</RouterLink>
         <RouterLink
           :to="{ name: 'problems' }"
           :class="{ active: route.name === 'problem' }"

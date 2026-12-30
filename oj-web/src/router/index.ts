@@ -32,7 +32,11 @@ const router = createRouter({
       meta: { requiresAuth: true, requiresAdmin: true },
       component: () => import('../views/contests/ContestEditor.vue'),
     },
-    { path: '/', redirect: '/problems' },
+    {
+      path: '/',
+      name: 'home',
+      component: () => import('../views/HomePage.vue'),
+    },
     {
       path: '/profile',
       name: 'profile',

@@ -15,7 +15,7 @@ import {
 import { useAuthStore } from '../../stores/auth'
 import ProblemDescription from '../../components/ProblemDescription.vue'
 import DifficultyStars from '../../components/DifficultyStars.vue'
-import { displayTime } from './format'
+import { displayTime, formatCountdown } from './format'
 import ContestScoreboard from './ContestScoreboard.vue'
 import MySubmissions from './MySubmissions.vue'
 import { judgeLabel } from '../../utils/judge'
@@ -55,16 +55,7 @@ const canOpenTasks = computed(
     auth.account?.is_admin ||
     (contest.value?.status === 'RUNNING' && secondsLeft.value > 0),
 )
-const countdown = computed(() => {
-  const days = Math.floor(secondsLeft.value / 86400)
-  const hours = Math.floor(secondsLeft.value / 3600) % 24
-  const minutes = Math.floor(secondsLeft.value / 60) % 60
-  const seconds = secondsLeft.value % 60
-  const time = [hours, minutes, seconds]
-    .map((value) => String(value).padStart(2, '0'))
-    .join(':')
-  return days ? `${days} 天 ${time}` : time
-})
+const countdown = computed(() => formatCountdown(secondsLeft.value))
 
 function tick() {
   secondsLeft.value = Math.max(

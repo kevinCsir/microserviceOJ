@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .config import QUEUE_NAME, RABBITMQ_URL
 from .contests import TASK_ACCESS, Id, router
+from .daily import router as daily_router
 from .database import connection
 from .pb import (
     decode_record_info,
@@ -34,6 +35,7 @@ BASE_DIR = Path(__file__).parent
 WEB_DIR = BASE_DIR / "web"
 app = FastAPI(title="Microservice OJ API")
 app.include_router(router)
+app.include_router(daily_router)
 app.include_router(scoreboard_router)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 if WEB_DIR.is_dir():
@@ -274,7 +276,12 @@ def get_activity(user_id: int = Depends(current_user)):
 
 
 @app.get("/api/tasks")
-def list_tasks(keyword: str | None = None, min_difficulty: int | None = None, max_difficulty: int | None = None):
+def list_tasks(
+    keyword: str | None = None,
+    min_difficulty: int | None = None,
+    max_difficulty: int | None = None,
+    latest: int | None = Query(None, ge=1, le=20),
+):
     conditions = ["contest_id IS NULL"]
     args = []
     if keyword:
@@ -287,8 +294,21 @@ def list_tasks(keyword: str | None = None, min_difficulty: int | None = None, ma
         conditions.append("difficulty <= %s")
         args.append(max_difficulty)
     with connection() as db, db.cursor() as cursor:
-        cursor.execute("SELECT task_id, task_name, difficulty, created_at FROM tasks WHERE "
-                       + " AND ".join(conditions) + " ORDER BY task_id", args)
+        sql = "SELECT task_id, task_name, difficulty, created_at FROM tasks WHERE " + " AND ".join(conditions)
+        if latest:
+            cursor.execute(
+                f"""SELECT t.task_id, t.task_name, t.difficulty, t.created_at,
+                           COUNT(CASE WHEN s.result='ACCEPTED' THEN 1 END) AS accepted_count,
+                           COUNT(s.record_id) AS judged_count
+                    FROM ({sql} ORDER BY task_id DESC LIMIT %s) t
+                    LEFT JOIN submissions s ON s.task_id=t.task_id
+                      AND s.status='SUCCESS' AND s.result <> 'SYSTEM_ERROR'
+                    GROUP BY t.task_id, t.task_name, t.difficulty, t.created_at
+                    ORDER BY t.task_id DESC""",
+                [*args, latest],
+            )
+        else:
+            cursor.execute(sql + " ORDER BY task_id", args)
         return cursor.fetchall()
 
 

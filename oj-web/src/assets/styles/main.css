@@ -379,7 +379,7 @@ h1 {
   }
 }
 
-@media (max-width: 480px) {
+@media (max-width: 600px) {
   .nav-shell {
     flex-wrap: wrap;
     padding-top: 12px;

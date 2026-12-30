@@ -292,6 +292,8 @@ export const listContests = (
   params: {
     page: number
     keyword: string
+    nearest?: boolean
+    page_size?: number
     status?: ContestStatus
     registered?: boolean
   },
@@ -423,4 +425,30 @@ export const getContestSubmissions = (
       params: { page },
       signal,
     })
+    .then(({ data }) => data)
+
+interface DailyRow {
+  rank: number
+  user_id: number
+  user_name: string
+  solved: number
+}
+
+export const getDailyRanking = (signal: AbortSignal) =>
+  api
+    .get<{ items: DailyRow[]; me: DailyRow | null }>('/ranking/daily', {
+      headers: sessionHeaders(),
+      signal,
+    })
+    .then(({ data }) => data)
+
+export const latestProblems = (signal: AbortSignal) =>
+  api
+    .get<(Problem & Pick<AdminProblem, 'accepted_count' | 'judged_count'>)[]>(
+      '/tasks',
+      {
+        params: { latest: 6 },
+        signal,
+      },
+    )
     .then(({ data }) => data)

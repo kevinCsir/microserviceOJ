@@ -74,6 +74,59 @@ class ContestTest(unittest.TestCase):
         self.assertEqual(response.status_code, code, response.text)
         return response.json()
 
+    def test_home(self):
+        self.enterContext(patch("app.daily._snapshot", None))
+        self.call("admin/tasks", 1, self.task, code=201)
+        with connection() as db, db.cursor() as cursor:
+            cursor.execute("""
+                INSERT INTO submissions(user_id,task_id,source_code,status,result,created_at) VALUES
+                (1,1,'','SUCCESS','ACCEPTED',NOW()),
+                (2,1,'','SUCCESS','ACCEPTED',NOW()-INTERVAL 25 HOUR),
+                (2,2,'','SUCCESS','ACCEPTED',NOW()-INTERVAL 2 HOUR),
+                (2,2,'','SUCCESS','ACCEPTED',NOW()),
+                (3,1,'','SUCCESS','ACCEPTED',NOW()-INTERVAL 3 HOUR),
+                (3,2,'','SUCCESS','WRONG_ANSWER',NOW()),
+                (3,2,'','SUCCESS','SYSTEM_ERROR',NOW())
+            """)
+            db.commit()
+        latest = self.call("tasks?latest=1")
+        self.assertEqual(len(latest), 1)
+        self.assertEqual(latest[0]["accepted_count"], 2)
+        self.assertEqual(latest[0]["judged_count"], 3)
+        self.call("admin/contests", 1, self.contest, code=201)
+        self.assertEqual(self.call("tasks?latest=6"), [])
+        board = self.call("ranking/daily")
+        self.assertIsNone(board["me"])
+        self.assertEqual(
+            [(r["user_id"], r["solved"]) for r in board["items"]], [(3, 1), (2, 1)]
+        )
+        self.assertEqual(self.call("ranking/daily", 2)["me"]["rank"], 2)
+        self.assertIsNone(self.call("ranking/daily", 1)["me"])
+
+    def test_home_schedule(self):
+        for start, end in [(2090, 2091), (2092, 2093), (2020, 2080), (2020, 2070)]:
+            self.call(
+                "admin/contests",
+                1,
+                dict(
+                    self.contest,
+                    task_ids=[],
+                    start_time=f"{start}-01-01T00:00:00Z",
+                    end_time=f"{end}-01-01T00:00:00Z",
+                ),
+                code=201,
+            )
+
+        def first(status, user=None):
+            return self.call(
+                f"contests?nearest=true&page_size=1&status={status}", user
+            )["items"][0]["contest_id"]
+
+        self.assertEqual(first("UPCOMING"), 1)
+        self.assertEqual(first("RUNNING"), 4)
+        self.call("contests/3/register", 2, {})
+        self.assertEqual(first("RUNNING", 2), 3)
+
     def test_lifecycle(self):
         self.assertIsNone(self.call("tasks")[0]["difficulty"])
         self.call("admin/tasks", 1, self.task, code=201)

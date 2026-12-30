@@ -156,7 +156,7 @@ def unpack(row):
     return ids
 
 
-def contest_page(user_id, keyword, status, registered, page, page_size):
+def contest_page(user_id, keyword, status, registered, page, page_size, nearest=False):
     conditions = ["1=1"]
     args = [user_id]
     if keyword:
@@ -168,6 +168,13 @@ def contest_page(user_id, keyword, status, registered, page, page_size):
         conditions.append(
             "u.user_id IS NOT NULL" if registered else "u.user_id IS NULL"
         )
+    order = "c.start_time DESC,c.contest_id DESC"
+    if nearest:
+        order = (
+            "registered DESC,c.end_time,c.contest_id"
+            if status == "RUNNING"
+            else "c.start_time,c.contest_id"
+        )
     source = SOURCE + " WHERE " + " AND ".join(conditions)
     with connection() as db, db.cursor() as cursor:
         cursor.execute("SELECT COUNT(*) AS total" + source, args)
@@ -176,7 +183,7 @@ def contest_page(user_id, keyword, status, registered, page, page_size):
             "SELECT "
             + FIELDS
             + source
-            + " ORDER BY c.start_time DESC,c.contest_id DESC LIMIT %s OFFSET %s",
+            + f" ORDER BY {order} LIMIT %s OFFSET %s",
             [*args, page_size, (page - 1) * page_size],
         )
         rows = cursor.fetchall()
@@ -192,9 +199,10 @@ def list_contests(
     registered: bool | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    nearest: bool = False,
     user_id: int | None = Depends(optional_user),
 ):
-    return contest_page(user_id, keyword, status, registered, page, page_size)
+    return contest_page(user_id, keyword, status, registered, page, page_size, nearest)
 
 
 @router.get("/admin/contests")
